@@ -42,8 +42,7 @@ android {
             create("release") {
                 storeFile = file(releaseKeystore)
                 storePassword = signingValue("DWELL_KEYSTORE_PASSWORD")
-                // The existing release keystore uses this alias.
-                keyAlias = signingValue("DWELL_KEY_ALIAS") ?: "spentday"
+                keyAlias = signingValue("DWELL_KEY_ALIAS") ?: "dwell"
                 keyPassword = signingValue("DWELL_KEY_PASSWORD") ?: storePassword
             }
         }

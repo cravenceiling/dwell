@@ -29,7 +29,7 @@ rustup target add aarch64-linux-android x86_64-linux-android
 Release builds need a signing key. Create one once and keep it outside the repo:
 
 ```sh
-keytool -genkeypair -keystore ~/.android/dwell-release.jks -alias spentday \
+keytool -genkeypair -keystore ~/.android/dwell-release.jks -alias dwell \
   -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Dwell"
 ```
 
@@ -42,7 +42,7 @@ DWELL_KEYSTORE=/Users/you/.android/dwell-release.jks
 DWELL_KEYSTORE_PASSWORD=your-keystore-password
 ```
 
-Run `chmod 600 ~/.gradle/gradle.properties` so only you can read it. Don't put these lines in `apps/android/gradle.properties`, because that file is committed. You can set the same names as environment variables instead. `DWELL_KEY_ALIAS` and `DWELL_KEY_PASSWORD` are optional. They default to `spentday` and the keystore password. Then build and install:
+Run `chmod 600 ~/.gradle/gradle.properties` so only you can read it. Don't put these lines in `apps/android/gradle.properties`, because that file is committed. You can set the same names as environment variables instead. `DWELL_KEY_ALIAS` and `DWELL_KEY_PASSWORD` are optional. They default to `dwell` and the keystore password. Then build and install:
 
 ```sh
 cd apps/android
@@ -68,18 +68,16 @@ Run the command for your OS, then set the repository secrets:
 
 ```sh
 gh secret set ANDROID_KEYSTORE_BASE64 < dwell-release.base64
-gh secret set SPENTDAY_KEYSTORE_PASSWORD
+gh secret set DWELL_KEYSTORE_PASSWORD
 rm dwell-release.base64
 ```
 
-`gh secret set SPENTDAY_KEYSTORE_PASSWORD` prompts for the keystore password. If the alias is not `spentday` or the key password differs, set the optional secrets too:
+`gh secret set DWELL_KEYSTORE_PASSWORD` prompts for the keystore password. If the alias is not `dwell` or the key password differs, set the optional secrets too:
 
 ```sh
-gh secret set SPENTDAY_KEY_ALIAS
-gh secret set SPENTDAY_KEY_PASSWORD
+gh secret set DWELL_KEY_ALIAS
+gh secret set DWELL_KEY_PASSWORD
 ```
-
-These repository secret names stay unchanged when the product name changes.
 
 Tag and manual Release workflow runs require the signing secrets, and the release waits for the Android job, so a missing secret blocks the whole release. Pull requests build a debug APK and run the unit tests without the release key. The job verifies the APK's signature before uploading it and deletes the temporary keystore even if the build fails.
 

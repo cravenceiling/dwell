@@ -191,7 +191,7 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          DWELL_KEYSTORE_PASSWORD: ${{ secrets.SPENTDAY_KEYSTORE_PASSWORD }}
+          DWELL_KEYSTORE_PASSWORD: ${{ secrets.DWELL_KEYSTORE_PASSWORD }}
         shell: bash
         run: |
           if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$DWELL_KEYSTORE_PASSWORD" ]; then
@@ -205,9 +205,9 @@ jobs:
       - name: Test and build release APK
         if: github.event_name != 'pull_request'
         env:
-          DWELL_KEYSTORE_PASSWORD: ${{ secrets.SPENTDAY_KEYSTORE_PASSWORD }}
-          DWELL_KEY_ALIAS: ${{ secrets.SPENTDAY_KEY_ALIAS }}
-          DWELL_KEY_PASSWORD: ${{ secrets.SPENTDAY_KEY_PASSWORD }}
+          DWELL_KEYSTORE_PASSWORD: ${{ secrets.DWELL_KEYSTORE_PASSWORD }}
+          DWELL_KEY_ALIAS: ${{ secrets.DWELL_KEY_ALIAS }}
+          DWELL_KEY_PASSWORD: ${{ secrets.DWELL_KEY_PASSWORD }}
         shell: bash
         run: |
           # Empty secrets must not replace Gradle's signing defaults.
