@@ -1,4 +1,4 @@
-# spentday-server
+# dwell-server
 
 The sync server. It stores encrypted batches and can't read them.
 
@@ -7,10 +7,12 @@ The sync server. It stores encrypted batches and can't read them.
 1. Run the server where all your devices can reach it, behind HTTPS. The server speaks plain HTTP, so keep it on localhost and put a TLS proxy in front. With [Caddy](https://caddyserver.com) and a domain name that points at the machine:
 
    ```sh
-   cargo run --release -p spentday-server -- --listen 127.0.0.1:8787 --db ./spentday-server.db
-   # or: docker build -f server/Dockerfile -t spentday-server . && docker run -d -p 127.0.0.1:8787:8787 -v spentday:/data spentday-server
+   cargo run --release -p dwell-server -- --listen 127.0.0.1:8787 --db ./dwell-server.db
+   # or: docker build -f server/Dockerfile -t dwell-server . && docker run -d -p 127.0.0.1:8787:8787 -v dwell:/data dwell-server
    caddy reverse-proxy --from sync.example.com --to 127.0.0.1:8787
    ```
+
+   Existing operators should keep mounting their old volume at `/data` so the server can migrate its database.
 
    Caddy gets a certificate for `sync.example.com` and serves the server at `https://sync.example.com`.
 

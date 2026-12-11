@@ -10,19 +10,19 @@ const LOGIN1: &str = "org.freedesktop.login1";
 
 pub fn watch(events: Sender<Event>) {
     let Ok(conn) = crate::platform::linux::dbus::system() else {
-        eprintln!("spentday: no system bus, sleep and lock will not close spans");
+        eprintln!("dwell: no system bus, sleep and lock will not close spans");
         return;
     };
     let sleep_conn = conn.clone();
     let sleep_events = events.clone();
     thread::spawn(move || {
         if let Err(e) = watch_sleep(&sleep_conn, &sleep_events) {
-            eprintln!("spentday: not watching sleep: {e}");
+            eprintln!("dwell: not watching sleep: {e}");
         }
     });
     thread::spawn(move || {
         if let Err(e) = watch_lock(&conn, &events) {
-            eprintln!("spentday: not watching screen lock: {e}");
+            eprintln!("dwell: not watching screen lock: {e}");
         }
     });
 }

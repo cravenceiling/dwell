@@ -6,10 +6,10 @@ use crate::ui::cells::Cell;
 use crate::ui::dash::{Drill, Loaded};
 use crate::ui::dash_view::Page;
 use crate::ui::treemap::{color, device_of};
+use dwell_core::Session;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rune::{El, TextStyle, el, text};
-use spentday_core::Session;
 
 const TICK: TextStyle = TextStyle::new(11.5, 500.0);
 

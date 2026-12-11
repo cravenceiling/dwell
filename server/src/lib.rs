@@ -1,4 +1,4 @@
-//! Append-only store of encrypted Spent Day batches. It never sees plaintext: each
+//! Append-only store of encrypted Dwell batches. It never sees plaintext: each
 //! space is a namespace derived from a sync secret, claimed by the first writer.
 
 use std::sync::{Arc, Mutex};

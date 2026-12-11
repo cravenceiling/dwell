@@ -17,5 +17,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN chmod -R go-w "$CARGO_HOME" "$RUSTUP_HOME" && mkdir -m 755 /opt/cargo
 ENV CARGO_HOME=/opt/cargo
 
-RUN touch /.spentday-dev
+RUN touch /.dwell-dev
 WORKDIR /src

@@ -27,9 +27,9 @@ Until the full verification image is needed, this runs formatting, clippy, tests
 ```sh
 docker run --rm \
   -v "$PWD:/src" \
-  -v spentday-desktop-target:/target \
-  -v spentday-desktop-cargo-registry:/usr/local/cargo/registry \
-  -v spentday-desktop-cargo-git:/usr/local/cargo/git \
+  -v dwell-desktop-target:/target \
+  -v dwell-desktop-cargo-registry:/usr/local/cargo/registry \
+  -v dwell-desktop-cargo-git:/usr/local/cargo/git \
   -e CARGO_TARGET_DIR=/target/unit6 \
   -w /src/apps/desktop rust:1-trixie bash -c '
     apt-get update -qq &&
@@ -48,21 +48,21 @@ docker run --rm \
 Run the same scripts as CI from the repository root:
 
 ```sh
-docker build --build-arg BASE=ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 -t spentday-deb -f packaging/linux/Dockerfile packaging/linux
-docker build -t spentday-appimage -f packaging/linux/Dockerfile packaging/linux
-docker volume create spentday-release-target
-docker run --rm -v "$PWD:/src" -v spentday-release-target:/target \
+docker build --build-arg BASE=ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 -t dwell-deb -f packaging/linux/Dockerfile packaging/linux
+docker build -t dwell-appimage -f packaging/linux/Dockerfile packaging/linux
+docker volume create dwell-release-target
+docker run --rm -v "$PWD:/src" -v dwell-release-target:/target \
   -e CARGO_HOME=/target/cargo -e CARGO_INSTALL_ROOT=/target/cargo-deb -e CARGO_TARGET_DIR=/target/deb \
-  spentday-deb /src/packaging/linux/build-deb.sh
-docker run --rm -v "$PWD:/src" -v spentday-release-target:/target \
+  dwell-deb /src/packaging/linux/build-deb.sh
+docker run --rm -v "$PWD:/src" -v dwell-release-target:/target \
   -e CARGO_HOME=/target/cargo -e CARGO_TARGET_DIR=/target/appimage \
-  spentday-appimage /src/packaging/linux/build-appimage.sh
-docker volume rm spentday-release-target
+  dwell-appimage /src/packaging/linux/build-appimage.sh
+docker volume rm dwell-release-target
 ```
 
 On an ARM host, pass `--platform linux/amd64` to both build and run. Headless renders also need a current emulator with AVX/F16C support. Colima's QEMU 7 reports `shaderFloat16=false` in Mesa and cannot validate Rune's half-float shader operations. A current [BuildKit QEMU helper](https://github.com/tonistiigi/binfmt#buildkit-target), mounted only in the test container with `QEMU_CPU=max`, keeps the VM's shared emulator registration unchanged. Use only this named target volume and remove it after verification. The artifacts land in `dist/`.
 
-Inspect the Debian package with `dpkg-deb -I` and `dpkg-deb -c`. Install it with `apt install ./spentday_<version>-1_amd64.deb` in a fresh `debian:trixie` container. With `mesa-vulkan-drivers` and fonts installed, run `spentday --demo --snap /tmp/day.png --scene day` and inspect the PNG. No display is needed for this scene.
+Inspect the Debian package with `dpkg-deb -I` and `dpkg-deb -c`. Install it with `apt install ./dwell_<version>-1_amd64.deb` in a fresh `debian:trixie` container. With `mesa-vulkan-drivers` and fonts installed, run `dwell --demo --snap /tmp/day.png --scene day` and inspect the PNG. No display is needed for this scene.
 
 In fresh `ubuntu:24.04` and `fedora:latest` containers, install the host Vulkan/Mesa, Wayland, xkbcommon and X11 runtime libraries plus fonts. Run the AppImage with `--appimage-extract-and-run --demo --snap /tmp/day.png --scene day` and inspect each PNG. Check the extracted AppDir contains no shared libraries, and check the binary's required GLIBC symbols against the documented floor.
 
@@ -73,13 +73,13 @@ Run `--install-helpers` with a temporary `HOME` and custom `XDG_DATA_HOME` from 
 ```sh
 apps/desktop/snapshot.sh
 apps/desktop/snapshot.sh --linux
-apps/desktop/target/debug/spentday --demo --list-windows
-apps/desktop/target/debug/spentday --demo --list-scenes
-apps/desktop/target/debug/spentday --demo --scene day --snap /tmp/day.png
-apps/desktop/target/debug/spentday --demo --scene day --theme light --size 720x560 --snap /tmp/day-light.png
-apps/desktop/target/debug/spentday --demo --scene settings-on --tree /tmp/settings.json
-apps/desktop/target/debug/spentday --demo --window panel --scene panel --snap /tmp/panel.png
-apps/desktop/target/debug/spentday --demo --window fatal --scene db-error --snap /tmp/fatal.png
+apps/desktop/target/debug/dwell --demo --list-windows
+apps/desktop/target/debug/dwell --demo --list-scenes
+apps/desktop/target/debug/dwell --demo --scene day --snap /tmp/day.png
+apps/desktop/target/debug/dwell --demo --scene day --theme light --size 720x560 --snap /tmp/day-light.png
+apps/desktop/target/debug/dwell --demo --scene settings-on --tree /tmp/settings.json
+apps/desktop/target/debug/dwell --demo --window panel --scene panel --snap /tmp/panel.png
+apps/desktop/target/debug/dwell --demo --window fatal --scene db-error --snap /tmp/fatal.png
 ```
 
 `snapshot.sh` captures every registered scene in `apps/desktop/screenshots/macos/` or `linux/`. Settings scenes belong to `dash`; only the panel and fatal scenes need another `--window`. It also captures light and small day views. Inspect each image for clipping, hover placement, focus rings and readable labels. Per-OS screenshots account for font rendering differences; no pixel comparison is required.
@@ -93,9 +93,9 @@ Earlier platform builds were exercised on macOS 26, Docker X11 and headless Sway
 - Close the dashboard and confirm CLI `spans` continues growing. Reopen it and check the selected day and drill survive.
 - Quit with Cmd/Ctrl+Q, SIGTERM and SIGINT. Confirm the open span flushes. On macOS also quit through an Apple event and logout.
 - Start with `--background` and confirm no dashboard appears. Force a bad database path and confirm the fatal window appears and quits with code 3. Start without a display on Linux and confirm a logged error and exit code 1.
-- Set `SPENTDAY_DB` to a missing scratch path and run `--demo`; confirm no database appears. Check headless rendering does the same without `--demo`.
+- Set `DWELL_DB` to a missing scratch path and run `--demo`; confirm no database appears. Check headless rendering does the same without `--demo`.
 - Launch Linux a second time and confirm it activates the primary window with the launcher's token. On Wayland, close and reopen the dashboard. Check real GNOME, KDE and Hyprland focus, idle and helper installation.
-- On Waybar/Omarchy, KDE and GNOME with AppIndicator, left-click the tray hourglass and check Today, its total, up to three apps, Open Dashboard, Sync Now, Settings… and Quit Spent Day. Reopen the menu and check that totals refresh. Check empty days, Syncing… during sync, disabled sync without configuration and disabled Sync Now and Settings after a startup failure. Click a summary row or Open Dashboard and check dashboard activation. Restart the tray host and check the icon returns. Without a tray host, confirm background tracking continues and `spentday --dashboard` opens it. Wayland focus depends on the host supplying an activation token.
+- On Waybar/Omarchy, KDE and GNOME with AppIndicator, left-click the tray hourglass and check Today, its total, up to three apps, Open Dashboard, Sync Now, Settings… and Quit Dwell. Reopen the menu and check that totals refresh. Check empty days, Syncing… during sync, disabled sync without configuration and disabled Sync Now and Settings after a startup failure. Click a summary row or Open Dashboard and check dashboard activation. Restart the tray host and check the icon returns. Without a tray host, confirm background tracking continues and `dwell --dashboard` opens it. Wayland focus depends on the host supplying an activation token.
 - On macOS check menu panel placement, click-away dismissal, repeated-click toggle, Escape, dashboard activation and first-launch onboarding. Check Safari opt-in, lock and sleep, and live private-window behavior in Brave, Helium, Edge, Vivaldi, Opera and Arc.
 - Check VoiceOver and Orca on the treemap, settings fields and fatal window. Check reduced motion and live theme changes.
 - Run the Release workflow on a pull request and inspect the DMG, Arch package, `.deb` and AppImage. Verify macOS signing and Linux runtime dependencies.

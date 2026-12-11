@@ -1,44 +1,44 @@
 #!/usr/bin/env bash
 # Cross-device sync with the three real apps. The macOS app, the Linux app in the dev container
 # (apps/desktop/linux/Dockerfile.dev) and the Android app on a headless emulator join one local
-# spentday-server, record activity, and sync. Each database must end up with all three devices,
+# dwell-server, record activity, and sync. Each database must end up with all three devices,
 # and each device's total for today must be the same in all three.
 #
 #   scripts/e2e-cross-device.sh
 #
 # Needs the Mac's screen unlocked, and some input on it in the last 2 hours: the macOS app counts
 # no time without either. Opens Finder, TextEdit and the e2e app's dashboard for a few seconds. The e2e app is a copy with
-# the bundle id day.spent.SpentDay.e2e and its own database, so the installed Spent Day, its database
-# and its defaults are never touched. Screenshots go to /tmp/spentday-e2e/shots. Exits nonzero on
+# the bundle id dev.cravenceiling.Dwell.e2e and its own database, so the installed Dwell, its database
+# and its defaults are never touched. Screenshots go to /tmp/dwell-e2e/shots. Exits nonzero on
 # the first failed check, and stops every process, container and emulator it started.
 #
 # It builds all three apps. The macOS and Android apps build on this Mac, so it needs every tool
 # the README lists for them. The Linux app builds in the dev container, so it also needs Docker.
 # On top of those it needs jq and the Android emulator. JAVA_HOME and ANDROID_HOME
 # default to the Homebrew paths below, so set them if yours are elsewhere. It boots the AVD named
-# in SPENTDAY_AVD, spentday-test by default, and nothing creates it. To make one with the
+# in DWELL_AVD, dwell-test by default, and nothing creates it. To make one with the
 # Android 16 image this script was run with:
 #
 #   sdkmanager "emulator" "platform-tools" "system-images;android-36;google_apis_playstore;arm64-v8a"
-#   avdmanager create avd -n spentday-test -d pixel_7 -k "system-images;android-36;google_apis_playstore;arm64-v8a"
+#   avdmanager create avd -n dwell-test -d pixel_7 -k "system-images;android-36;google_apis_playstore;arm64-v8a"
 
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-work=/tmp/spentday-e2e
+work=/tmp/dwell-e2e
 shots="$work/shots"
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@21}"
 export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
 adb_bin="$ANDROID_HOME/platform-tools/adb"
 serial=emulator-5580
-avd="${SPENTDAY_AVD:-spentday-test}"
-package=day.spent.android
-container=spentday-e2e-linux
-mac_bundle_id=day.spent.SpentDay.e2e
-mac_app="$work/Spent Day.app"
+avd="${DWELL_AVD:-dwell-test}"
+package=dev.cravenceiling.dwell
+container=dwell-e2e-linux
+mac_bundle_id=dev.cravenceiling.Dwell.e2e
+mac_app="$work/Dwell.app"
 mac_db="$work/mac.db"
 linux_db=/tmp/e2e/linux.db
-cli="$root/target/debug/spentday-cli"
+cli="$root/target/debug/dwell-cli"
 
 server_pid=""
 mac_pid=""
@@ -93,7 +93,7 @@ cleanup() {
 trap cleanup EXIT
 
 step "leftovers from an interrupted run"
-pkill -f "^$mac_app/Contents/MacOS/SpentDay" || true
+pkill -f "^$mac_app/Contents/MacOS/Dwell" || true
 docker rm -f "$container" >/dev/null 2>&1 || true
 pgrep -f 'adb.*fork-server' >/dev/null || adb_was_running=0
 # adb lists a stopped emulator as offline for a while. Only a live one holds the port.
@@ -111,26 +111,26 @@ step "boot the $avd emulator, headless"
   -no-boot-anim -no-snapshot-save -gpu swiftshader_indirect >"$work/emulator.log" 2>&1 &
 emulator_pid=$!
 
-step "spentday-server and a sync code"
-(cd "$root" && cargo build -q -p spentday-server -p spentday-cli)
+step "dwell-server and a sync code"
+(cd "$root" && cargo build -q -p dwell-server -p dwell-cli)
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("", 0)); print(s.getsockname()[1])')
-"$root/target/debug/spentday-server" --listen "0.0.0.0:$port" --db "$work/server.db" >"$work/server.log" 2>&1 &
+"$root/target/debug/dwell-server" --listen "0.0.0.0:$port" --db "$work/server.db" >"$work/server.log" 2>&1 &
 server_pid=$!
 for _ in $(seq 50); do curl -sf "http://127.0.0.1:$port/health" >/dev/null && break; sleep 0.1; done
-curl -sf "http://127.0.0.1:$port/health" >/dev/null || fail "spentday-server did not answer on port $port"
+curl -sf "http://127.0.0.1:$port/health" >/dev/null || fail "dwell-server did not answer on port $port"
 code=$("$cli" new-code)
 [[ "$code" =~ ^([0-9A-Z]{4}-){13}[0-9A-Z]{4}$ ]] || fail "new-code printed '$code'"
-pass "spentday-server on 0.0.0.0:$port, sync code ${code:0:4}-..."
+pass "dwell-server on 0.0.0.0:$port, sync code ${code:0:4}-..."
 
 # Batches the server holds from device $1. The server sees device ids, never content.
 batches_from() { sqlite3 "$work/server.db" "select count(*) from batches where device_id = '$1'"; }
 
 step "build the macOS app"
 "$root/apps/desktop/macos/bundle.sh" --dev >"$work/build-macos.log" 2>&1 || { tail -20 "$work/build-macos.log"; fail "apps/desktop/macos/bundle.sh --dev"; }
-cp -R "$root/apps/desktop/macos/build/dev/Spent Day.app" "$mac_app"
+cp -R "$root/apps/desktop/macos/build/dev/Dwell.app" "$mac_app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $mac_bundle_id" "$mac_app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none --options runtime \
-  --entitlements "$root/apps/desktop/macos/SpentDay.entitlements" "$mac_app" 2>/dev/null
+  --entitlements "$root/apps/desktop/macos/Dwell.entitlements" "$mac_app" 2>/dev/null
 [ "$(defaults read "$mac_app/Contents/Info" CFBundleIdentifier)" = "$mac_bundle_id" ] || fail "bundle id not changed"
 # The e2e copy's own defaults domain. Skipping onboarding keeps it from opening a window at launch.
 defaults write "$mac_bundle_id" onboardingDone -bool true
@@ -146,13 +146,13 @@ apk="$root/apps/android/app/build/outputs/apk/debug/app-debug.apk"
 pass "built $(basename "$apk")"
 
 step "build the Linux app in the dev container"
-docker build -q -t spentday-linux-dev -f "$root/apps/desktop/linux/Dockerfile.dev" "$root/apps/desktop/linux" >/dev/null
-docker run -d --init --name "$container" --hostname spentday-linux --add-host=host.docker.internal:host-gateway \
-  -v "$root":/src:ro -v spentday-cargo:/opt/cargo/registry -v spentday-e2e-target:/target -e CARGO_TARGET_DIR=/target \
-  spentday-linux-dev sleep infinity >/dev/null
+docker build -q -t dwell-linux-dev -f "$root/apps/desktop/linux/Dockerfile.dev" "$root/apps/desktop/linux" >/dev/null
+docker run -d --init --name "$container" --hostname dwell-linux --add-host=host.docker.internal:host-gateway \
+  -v "$root":/src:ro -v dwell-cargo:/opt/cargo/registry -v dwell-e2e-target:/target -e CARGO_TARGET_DIR=/target \
+  dwell-linux-dev sleep infinity >/dev/null
 container_started=1
 linux build >"$work/build-linux.log" 2>&1 || { tail -30 "$work/build-linux.log"; fail "Linux build"; }
-pass "built spentday and spentday-cli for Linux"
+pass "built dwell and dwell-cli for Linux"
 
 step "Linux: run the app under Xvfb and join sync"
 linux desktop
@@ -163,7 +163,7 @@ linux stop
 host_ip=$(docker exec "$container" getent ahostsv4 host.docker.internal | awk 'NR == 1 { print $1 }')
 [ -n "$host_ip" ] || fail "host.docker.internal has no IPv4 address in the container"
 docker exec "$container" sh -c "for _ in \$(seq 30); do curl -sf -m 2 http://$host_ip:$port/health >/dev/null && exit 0; sleep 1; done; exit 1" \
-  || fail "the container cannot reach spentday-server at $host_ip:$port"
+  || fail "the container cannot reach dwell-server at $host_ip:$port"
 # The sync code goes on stdin, never on a command line.
 printf '%s\n' "$code" | docker exec -i "$container" /src/scripts/e2e-linux.sh cli sync --db "$linux_db" --server "http://$host_ip:$port" >/dev/null
 linux cli devices --json --db "$linux_db" | jq -e 'map(.platform) == ["linux"]' >/dev/null || fail "the Linux database knows other devices already"
@@ -171,7 +171,7 @@ pass "the Linux database joined sync"
 
 step "macOS: run the e2e app, join sync, switch apps"
 start_mac() {
-  SPENTDAY_DB="$mac_db" "$mac_app/Contents/MacOS/SpentDay" "$@" >>"$work/mac.log" 2>&1 &
+  DWELL_DB="$mac_db" "$mac_app/Contents/MacOS/Dwell" "$@" >>"$work/mac.log" 2>&1 &
   mac_pid=$!
 }
 mac_devices() { "$cli" devices --json --db "$mac_db" 2>/dev/null; }
@@ -221,7 +221,7 @@ linux focus
 linux stop
 linux cli sync --db "$linux_db" >/dev/null
 recorded=$(linux cli spans --json --limit 1000 --db "$linux_db" | jq -r '[.[] | select(.end_ms > .start_ms) | .app_id] | unique | join(" ")')
-[[ " $recorded " == *" SpentDayA "* && " $recorded " == *" SpentDayB "* ]] || fail "the Linux app recorded [$recorded], not both xterms"
+[[ " $recorded " == *" DwellA "* && " $recorded " == *" DwellB "* ]] || fail "the Linux app recorded [$recorded], not both xterms"
 pass "the Linux app recorded both xterms, quit on SIGTERM, and synced"
 
 step "Android: install on the emulator, join sync, open apps"
@@ -229,7 +229,7 @@ step "Android: install on the emulator, join sync, open apps"
 for _ in $(seq 180); do [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break; sleep 1; done
 [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || fail "$avd did not boot"
 adb uninstall "$package" >/dev/null 2>&1 || true
-adb shell "settings put global device_name 'Spent Day E2E Pixel'"
+adb shell "settings put global device_name 'Dwell E2E Pixel'"
 adb install "$apk" >/dev/null
 adb shell appops set "$package" GET_USAGE_STATS allow
 adb shell am start -W -n "$package/.MainActivity" >/dev/null
@@ -267,11 +267,11 @@ read -r from to < <(python3 -c '
 import datetime as d
 t = d.datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
 print(int(t.timestamp() * 1000), int((t + d.timedelta(days=1)).replace(tzinfo=None).astimezone().timestamp() * 1000))')
-for f in spentday.db spentday.db-wal spentday.db-shm; do
+for f in dwell.db dwell.db-wal dwell.db-shm; do
   adb exec-out run-as "$package" sh -c "cat files/$f 2>/dev/null" >"$work/android/$f"
 done
-[ -s "$work/android/spentday.db" ] || fail "could not copy the Android database"
-android_db="$work/android/spentday.db"
+[ -s "$work/android/dwell.db" ] || fail "could not copy the Android database"
+android_db="$work/android/dwell.db"
 
 # Prints `devices --json` and today's `summary --json` of one database as one JSON object.
 # Today is the host's local day, passed as --from/--to so the UTC container uses the same range.

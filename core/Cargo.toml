@@ -1,12 +1,12 @@
 [package]
-name = "spentday-core"
+name = "dwell-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
 crate-type = ["lib", "staticlib", "cdylib"]
-name = "spentday_core"
+name = "dwell_core"
 
 [dependencies]
 uniffi = "0.32"
@@ -36,7 +36,7 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dev-dependencies]
-spentday-server = { path = "../server" }
+dwell-server = { path = "../server" }
 tempfile = "3.27.0"
 tiny_http = "0.12.0"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "net"] }

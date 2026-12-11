@@ -3,9 +3,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use chrono::{Days, Local, NaiveTime, TimeZone};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use spentday_core::{Activity, SpentDay, Platform, SummaryQuery, SyncConfig, WebPage};
+use dwell_core::{Activity, Dwell, Platform, SummaryQuery, SyncConfig, WebPage};
 
-/// Inspect and drive a Spent Day database from the command line.
+/// Inspect and drive a Dwell database from the command line.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -62,7 +62,7 @@ enum Command {
         event: Event,
     },
     /// Sync now. With --server, first stores that server and a sync code read
-    /// from SPENTDAY_SYNC_CODE, or from the first line of stdin when it is unset.
+    /// from DWELL_SYNC_CODE, or from the first line of stdin when it is unset.
     /// The code never goes on the command line, where other users can see it.
     Sync {
         #[arg(long)]
@@ -184,9 +184,9 @@ fn today() -> (i64, i64) {
     (midnight(date), midnight(date + Days::new(1)))
 }
 
-/// `SPENTDAY_SYNC_CODE`, or the first line of stdin when it is unset.
+/// `DWELL_SYNC_CODE`, or the first line of stdin when it is unset.
 fn sync_code() -> Result<String> {
-    if let Ok(code) = std::env::var("SPENTDAY_SYNC_CODE") {
+    if let Ok(code) = std::env::var("DWELL_SYNC_CODE") {
         return Ok(code);
     }
     let mut line = String::new();
@@ -194,13 +194,13 @@ fn sync_code() -> Result<String> {
         .read_line(&mut line)
         .context("reading the sync code from stdin")?;
     if line.trim().is_empty() {
-        bail!("--server needs a sync code in SPENTDAY_SYNC_CODE or on stdin");
+        bail!("--server needs a sync code in DWELL_SYNC_CODE or on stdin");
     }
     Ok(line.trim().to_owned())
 }
 
-fn existing(db: &str) -> Result<Arc<SpentDay>> {
-    SpentDay::open_existing(db).with_context(|| format!("opening {db}"))
+fn existing(db: &str) -> Result<Arc<Dwell>> {
+    Dwell::open_existing(db).with_context(|| format!("opening {db}"))
 }
 
 fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
@@ -302,7 +302,7 @@ fn main() -> Result<()> {
             event,
         } => {
             let m = match (name, platform) {
-                (Some(name), Some(platform)) => SpentDay::open(db, name, platform.into())?,
+                (Some(name), Some(platform)) => Dwell::open(db, name, platform.into())?,
                 _ => existing(&db).context("pass --name and --platform to create a device")?,
             };
             match event {
@@ -348,7 +348,7 @@ fn main() -> Result<()> {
             print_json(&m.sync_now()?)?;
         }
         Command::NewCode => {
-            let scratch = SpentDay::open(":memory:".into(), "spentday-cli".into(), Platform::Linux)?;
+            let scratch = Dwell::open(":memory:".into(), "dwell-cli".into(), Platform::Linux)?;
             println!("{}", scratch.new_sync_code());
         }
     }

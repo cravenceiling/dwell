@@ -9,7 +9,7 @@ abstract class BuildCore : Exec() {
 }
 
 val buildCore = tasks.register<BuildCore>("buildCore") {
-    description = "Builds spentDay-core for Android and generates its Kotlin bindings."
+    description = "Builds dwell-core for Android and generates its Kotlin bindings."
     bindingsDir.set(layout.buildDirectory.dir("generated/uniffi/kotlin"))
     val script = rootProject.file("build-core.sh")
     commandLine(script.absolutePath, bindingsDir.get().asFile.absolutePath)
@@ -19,21 +19,21 @@ val buildCore = tasks.register<BuildCore>("buildCore") {
 // Release signing comes from ~/.gradle/gradle.properties or the environment, never from this repo.
 fun signingValue(name: String): String? =
     providers.gradleProperty(name).orNull ?: providers.environmentVariable(name).orNull
-val releaseKeystore = signingValue("SPENTDAY_KEYSTORE")
+val releaseKeystore = signingValue("DWELL_KEYSTORE")
 
 android {
-    namespace = "day.spent.android"
+    namespace = "dev.cravenceiling.dwell"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "day.spent.android"
+        applicationId = "dev.cravenceiling.dwell"
         minSdk = 26
         targetSdk = 36
-        versionCode = providers.gradleProperty("spentdayVersionCode").orElse("1").get().let {
+        versionCode = providers.gradleProperty("dwellVersionCode").orElse("1").get().let {
             it.toIntOrNull()?.takeIf { code -> code > 0 }
-                ?: throw GradleException("spentdayVersionCode must be a positive integer, got '$it'")
+                ?: throw GradleException("dwellVersionCode must be a positive integer, got '$it'")
         }
-        versionName = providers.gradleProperty("spentdayVersionName").orElse("0.1.0").get()
+        versionName = providers.gradleProperty("dwellVersionName").orElse("0.1.0").get()
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
@@ -41,9 +41,10 @@ android {
         if (releaseKeystore != null) {
             create("release") {
                 storeFile = file(releaseKeystore)
-                storePassword = signingValue("SPENTDAY_KEYSTORE_PASSWORD")
-                keyAlias = signingValue("SPENTDAY_KEY_ALIAS") ?: "spentday"
-                keyPassword = signingValue("SPENTDAY_KEY_PASSWORD") ?: storePassword
+                storePassword = signingValue("DWELL_KEYSTORE_PASSWORD")
+                // The existing release keystore uses this alias.
+                keyAlias = signingValue("DWELL_KEY_ALIAS") ?: "spentday"
+                keyPassword = signingValue("DWELL_KEY_PASSWORD") ?: storePassword
             }
         }
     }
@@ -86,7 +87,7 @@ val checkReleaseSigning = tasks.register("checkReleaseSigning") {
     doLast {
         if (missing) {
             throw GradleException(
-                "Release builds need a keystore. Set SPENTDAY_KEYSTORE and SPENTDAY_KEYSTORE_PASSWORD " +
+                "Release builds need a keystore. Set DWELL_KEYSTORE and DWELL_KEYSTORE_PASSWORD " +
                     "in ~/.gradle/gradle.properties or the environment. See the Android section of README.md.",
             )
         }

@@ -240,7 +240,7 @@
                 "width": 484,
                 "height": 316
               },
-              "name": "spentday-sway-x",
+              "name": "dwell-sway-x",
               "window": 4194316,
               "nodes": [],
               "floating_nodes": [],
@@ -263,7 +263,7 @@
               "window_properties": {
                 "class": "XTerm",
                 "instance": "xterm",
-                "title": "spentday-sway-x",
+                "title": "dwell-sway-x",
                 "transient_for": null
               }
             }

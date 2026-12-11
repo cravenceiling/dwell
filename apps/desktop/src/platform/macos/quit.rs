@@ -12,7 +12,7 @@ pub struct Ivars {
 }
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "SpentDayQuitTarget"]
+    #[name = "DwellQuitTarget"]
     #[thread_kind = MainThreadOnly]
     #[ivars = Ivars]
     struct Target;

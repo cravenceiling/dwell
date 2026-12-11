@@ -3,8 +3,8 @@
 
 use crate::palette::Palette;
 use crate::ui::dash::{Dash, Drill, Load, Loaded, Overlay};
+use dwell_core::{DayItem, ItemKind, Session};
 use jiff::civil::date;
-use spentday_core::{DayItem, ItemKind, Session};
 use std::sync::Arc;
 
 const MAC: &str = "demo-mac";
@@ -82,7 +82,7 @@ pub fn loading(s: &mut Dash) {
 pub fn error(s: &mut Dash) {
     demo_day(s);
     s.error = Some(crate::format::user_message(
-        &spentday_core::SpentDayError::Storage("The database file could not be opened.".into()),
+        &dwell_core::DwellError::Storage("The database file could not be opened.".into()),
     ));
 }
 pub fn details(s: &mut Dash) {

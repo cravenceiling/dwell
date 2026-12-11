@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "spentDay"
+rootProject.name = "dwell"
 include(":app")

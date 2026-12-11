@@ -1,5 +1,5 @@
 [package]
-name = "spentday-server"
+name = "dwell-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use spentday_core::{Activity, DomainUsage, SpentDay, SpentDayError, Platform, SummaryQuery, WebPage};
+use dwell_core::{Activity, DomainUsage, Dwell, DwellError, Platform, SummaryQuery, WebPage};
 
-fn open(dir: &tempfile::TempDir, platform: Platform) -> Arc<SpentDay> {
-    SpentDay::open(
-        dir.path().join("spentday.db").to_string_lossy().into_owned(),
+fn open(dir: &tempfile::TempDir, platform: Platform) -> Arc<Dwell> {
+    Dwell::open(
+        dir.path().join("dwell.db").to_string_lossy().into_owned(),
         "test box".into(),
         platform,
     )
@@ -44,7 +44,7 @@ fn query(start_ms: i64, end_ms: i64, bucket_ms: i64) -> SummaryQuery {
 }
 
 /// `(start, end, app_id, domain)` for every span, oldest first.
-fn spans(m: &SpentDay) -> Vec<(i64, i64, String, Option<String>)> {
+fn spans(m: &Dwell) -> Vec<(i64, i64, String, Option<String>)> {
     let mut rows: Vec<_> = m
         .recent_spans(1000)
         .unwrap()
@@ -203,7 +203,7 @@ fn showing(site: &str) -> Activity {
 
 /// Heartbeats through 200 s with no input after 20 s, while the page moves on
 /// to another site by itself at 60 s.
-fn idle_while_the_page_changes(m: &SpentDay) {
+fn idle_while_the_page_changes(m: &Dwell) {
     for at in (0..=200_000).step_by(5_000) {
         let site = if at < 60_000 { "a.example" } else { "b.example" };
         m.heartbeat(at, Some(showing(site))).unwrap();
@@ -362,8 +362,8 @@ fn open_span_survives_reopen_and_device_id_is_kept() {
         .unwrap();
     drop(first);
 
-    let path = dir.path().join("spentday.db").to_string_lossy().into_owned();
-    let second = SpentDay::open(path, "renamed".into(), Platform::Linux).unwrap();
+    let path = dir.path().join("dwell.db").to_string_lossy().into_owned();
+    let second = Dwell::open(path, "renamed".into(), Platform::Linux).unwrap();
     second
         .heartbeat(10_000, Some(app("firefox", "Firefox")))
         .unwrap();
@@ -862,12 +862,12 @@ fn summary_survives_extreme_ranges_and_caps_buckets() {
     assert_eq!((most.buckets.len(), most.buckets[0]), (10_000, 1_000));
     let too_many = m.summary(query(0, 10_000_001, 1_000));
     assert!(
-        matches!(too_many, Err(SpentDayError::InvalidArgument(_))),
+        matches!(too_many, Err(DwellError::InvalidArgument(_))),
         "{too_many:?}"
     );
     let huge = m.summary(query(i64::MIN, i64::MAX, 1));
     assert!(
-        matches!(huge, Err(SpentDayError::InvalidArgument(_))),
+        matches!(huge, Err(DwellError::InvalidArgument(_))),
         "{huge:?}"
     );
 
@@ -996,7 +996,7 @@ fn every_single_symbol_typo_in_a_sync_code_is_rejected() {
     let m = open(&dir, Platform::Linux);
     let code = "0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3M-QC3F";
     let config = |sync_code: String| {
-        Some(spentday_core::SyncConfig {
+        Some(dwell_core::SyncConfig {
             server_url: "http://127.0.0.1:1".into(),
             sync_code,
         })
@@ -1020,33 +1020,33 @@ fn every_single_symbol_typo_in_a_sync_code_is_rejected() {
 fn sync_needs_a_valid_code() {
     let dir = tempfile::tempdir().unwrap();
     let m = open(&dir, Platform::Linux);
-    assert!(matches!(m.sync_now(), Err(SpentDayError::SyncNotConfigured)));
-    let bad = spentday_core::SyncConfig {
+    assert!(matches!(m.sync_now(), Err(DwellError::SyncNotConfigured)));
+    let bad = dwell_core::SyncConfig {
         server_url: "http://127.0.0.1:1".into(),
         sync_code: "not-a-code".into(),
     };
     assert!(matches!(
         m.set_sync_config(Some(bad)),
-        Err(SpentDayError::InvalidSyncCode)
+        Err(DwellError::InvalidSyncCode)
     ));
     assert_eq!(m.sync_config().unwrap(), None);
 
     let code = m.new_sync_code();
     assert_eq!((code.len(), code.split('-').count()), (69, 14));
     let typed = code.to_lowercase().replace('-', " ");
-    m.set_sync_config(Some(spentday_core::SyncConfig {
+    m.set_sync_config(Some(dwell_core::SyncConfig {
         server_url: "http://127.0.0.1:1/".into(),
         sync_code: typed,
     }))
     .unwrap();
     assert_eq!(
         m.sync_config().unwrap(),
-        Some(spentday_core::SyncConfig {
+        Some(dwell_core::SyncConfig {
             server_url: "http://127.0.0.1:1".into(),
             sync_code: code
         })
     );
-    assert!(matches!(m.sync_now(), Err(SpentDayError::Network(_))));
+    assert!(matches!(m.sync_now(), Err(DwellError::Network(_))));
     m.set_sync_config(None).unwrap();
     assert_eq!(m.sync_config().unwrap(), None);
 }
@@ -1054,7 +1054,7 @@ fn sync_needs_a_valid_code() {
 #[test]
 fn hints_survive_reopen_until_a_week_older_than_the_newest() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("spentday.db").to_string_lossy().into_owned();
+    let path = dir.path().join("dwell.db").to_string_lossy().into_owned();
     let week = 7 * 24 * 3_600_000;
     let first = open(&dir, Platform::Android);
     first
@@ -1062,7 +1062,7 @@ fn hints_survive_reopen_until_a_week_older_than_the_newest() {
         .unwrap();
     drop(first);
 
-    let second = SpentDay::open(path.clone(), "phone".into(), Platform::Android).unwrap();
+    let second = Dwell::open(path.clone(), "phone".into(), Platform::Android).unwrap();
     second
         .record_interval(1_000, 2_000, app("com.android.chrome", "Chrome"))
         .unwrap();
@@ -1075,7 +1075,7 @@ fn hints_survive_reopen_until_a_week_older_than_the_newest() {
         .unwrap();
     drop(second);
 
-    let third = SpentDay::open(path, "phone".into(), Platform::Android).unwrap();
+    let third = Dwell::open(path, "phone".into(), Platform::Android).unwrap();
     third
         .record_interval(3_000, 4_000, app("com.android.chrome", "Chrome"))
         .unwrap();
@@ -1098,7 +1098,7 @@ fn wall_clock_ms() -> i64 {
 #[test]
 fn future_hints_are_dropped_and_never_prune_real_ones() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("spentday.db").to_string_lossy().into_owned();
+    let path = dir.path().join("dwell.db").to_string_lossy().into_owned();
     let chrome = || app("com.android.chrome", "Chrome");
     let m = open(&dir, Platform::Android);
     // A phone with its clock set to 2096.
@@ -1115,7 +1115,7 @@ fn future_hints_are_dropped_and_never_prune_real_ones() {
     )
     .unwrap();
     drop(m);
-    let m = SpentDay::open(path, "phone".into(), Platform::Android).unwrap();
+    let m = Dwell::open(path, "phone".into(), Platform::Android).unwrap();
     m.record_interval(2_000, 3_000, chrome()).unwrap();
     assert_eq!(
         spans(&m),
@@ -1212,13 +1212,13 @@ fn long_urls_keep_their_domain_and_app_names_are_clipped_on_a_char_boundary() {
 #[test]
 fn flush_with_nothing_open_never_waits_for_the_writer_lock() {
     let dir = tempfile::tempdir().unwrap();
-    let spentday = open(&dir, Platform::Macos);
-    let other = rusqlite::Connection::open(dir.path().join("spentday.db")).unwrap();
+    let dwell = open(&dir, Platform::Macos);
+    let other = rusqlite::Connection::open(dir.path().join("dwell.db")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
 
     let started = std::time::Instant::now();
-    spentday.flush(10_000).unwrap();
-    spentday.heartbeat(15_000, None).unwrap();
+    dwell.flush(10_000).unwrap();
+    dwell.heartbeat(15_000, None).unwrap();
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 
     other.execute_batch("ROLLBACK").unwrap();

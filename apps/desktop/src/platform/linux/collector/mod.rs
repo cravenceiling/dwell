@@ -14,10 +14,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The bus name Spent Day holds for the GNOME extension and the KWin script. The extension
+/// The bus name Dwell holds for the GNOME extension and the KWin script. The extension
 /// answers only its owner, and KWin scripts report to it. `take_focus_name` takes it so that no
-/// other connection can replace Spent Day while it runs.
-const FOCUS_NAME: &str = "day.spent.SpentDay.Focus";
+/// other connection can replace Dwell while it runs.
+const FOCUS_NAME: &str = "dev.cravenceiling.Dwell.Focus";
 
 /// Takes `FOCUS_NAME` without letting another connection replace this one, and without waiting
 /// in line for it. zbus's `Builder::name` would allow both replacing and being replaced.
@@ -26,7 +26,7 @@ fn take_focus_name(conn: &zbus::blocking::Connection) -> Result<(), String> {
     match conn.request_name_with_flags(FOCUS_NAME, RequestNameFlags::DoNotQueue.into()) {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => Ok(()),
         Ok(_) | Err(zbus::Error::NameTaken) => Err(format!(
-            "Another program holds the session bus name {FOCUS_NAME}. Quit any other copy of Spent Day, then start it again."
+            "Another program holds the session bus name {FOCUS_NAME}. Quit any other copy of Dwell, then start it again."
         )),
         Err(e) => Err(format!(
             "Could not take the session bus name {FOCUS_NAME}. {e}"
@@ -76,9 +76,9 @@ impl Kind {
         })
     }
 
-    /// `SPENTDAY_COLLECTOR` wins. Otherwise the session's own variables decide.
+    /// `DWELL_COLLECTOR` wins. Otherwise the session's own variables decide.
     pub fn detect() -> Option<Kind> {
-        if let Some(kind) = env::var("SPENTDAY_COLLECTOR")
+        if let Some(kind) = env::var("DWELL_COLLECTOR")
             .ok()
             .as_deref()
             .and_then(Kind::parse)

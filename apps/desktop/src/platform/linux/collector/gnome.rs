@@ -4,7 +4,7 @@ use zbus::blocking::Proxy;
 
 /// Asks the bundled GNOME Shell extension (`gnome-extension/`), since Mutter does not expose
 /// the focused window to clients on Wayland. The extension answers only the owner of
-/// `day.spent.SpentDay.Focus`, so this connection takes that name first.
+/// `dev.cravenceiling.Dwell.Focus`, so this connection takes that name first.
 pub struct Gnome {
     proxy: Proxy<'static>,
 }
@@ -16,8 +16,8 @@ impl Gnome {
         let proxy = dbus::proxy(
             &conn,
             "org.gnome.Shell",
-            "/day/spent/SpentDay/Focus",
-            "day.spent.SpentDay.Focus",
+            "/dev/cravenceiling/Dwell/Focus",
+            "dev.cravenceiling.Dwell.Focus",
         )
         .map_err(|e| e.to_string())?;
         Ok(Gnome { proxy })
@@ -31,7 +31,7 @@ impl Collector for Gnome {
 
     fn active(&mut self) -> Result<Option<Window>, String> {
         let app_id: String = self.proxy.call("Get", &()).map_err(|e| {
-            format!("GNOME Shell extension spentday@spent.day is not answering: {e}")
+            format!("GNOME Shell extension dwell@cravenceiling.dev is not answering: {e}")
         })?;
         Ok(Window::new(&app_id))
     }

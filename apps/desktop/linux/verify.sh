@@ -9,10 +9,10 @@ set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 
-if [ ! -e /.spentday-dev ]; then
-  docker build -q -t spentday-linux-dev -f "$here/Dockerfile.dev" "$here" >/dev/null
-  exec docker run --rm --name "spentday-verify-$(date +%s)-$$" --hostname spentday-linux -v "$root":/src -v spentday-cargo:/opt/cargo/registry -v spentday-target:/target \
-    -e CARGO_TARGET_DIR=/target ${SPENTDAY_DOCKER_ARGS:-} spentday-linux-dev /src/apps/desktop/linux/verify.sh "$@"
+if [ ! -e /.dwell-dev ]; then
+  docker build -q -t dwell-linux-dev -f "$here/Dockerfile.dev" "$here" >/dev/null
+  exec docker run --rm --name "dwell-verify-$(date +%s)-$$" --hostname dwell-linux -v "$root":/src -v dwell-cargo:/opt/cargo/registry -v dwell-target:/target \
+    -e CARGO_TARGET_DIR=/target ${DWELL_DOCKER_ARGS:-} dwell-linux-dev /src/apps/desktop/linux/verify.sh "$@"
 fi
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
   exec dbus-run-session -- "$0" "$@"
@@ -22,8 +22,8 @@ step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 target="${CARGO_TARGET_DIR:-$here/../target}"
 export CARGO_TARGET_DIR="$target"
-spentday="$target/debug/spentday"
-cli="$target/debug/spentday-cli"
+dwell="$target/debug/dwell"
+cli="$target/debug/dwell-cli"
 shots="$here/../screenshots/linux"
 export LANG=C.UTF-8
 export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}"
@@ -31,13 +31,13 @@ export VK_ICD_FILENAMES="${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.jso
 step "unit tests"
 (cd "$here/.." && cargo test --quiet --locked) || fail "unit tests"
 step "core privacy tests (APFS refuses the non-UTF-8 folder name one of them needs)"
-(cd "$root" && cargo test --quiet --locked -p spentday-core --test privacy) || fail "core privacy tests"
+(cd "$root" && cargo test --quiet --locked -p dwell-core --test privacy) || fail "core privacy tests"
 step "extension tests"
 node --test "$root"/extension/test/*.test.mjs || fail "extension tests"
 step "build"
 (cd "$here/.." && cargo build --quiet --locked)
-(cd "$root" && cargo build --quiet --locked -p spentday-cli)
-ls -l "$spentday" "$cli"
+(cd "$root" && cargo build --quiet --locked -p dwell-cli)
+ls -l "$dwell" "$cli"
 [ "${1:-}" = unit ] && exit 0
 
 Xvfb :99 -screen 0 1280x1000x24 >/dev/null 2>&1 &
@@ -55,7 +55,7 @@ step "integration tests against the session bus and the X server"
 
 step "system tray: Today menu opens the dashboard and quits through dbusmenu"
 install -d -m 700 /tmp/tray-runtime
-XDG_RUNTIME_DIR=/tmp/tray-runtime "$spentday" --demo --background >/tmp/tray.log 2>&1 &
+XDG_RUNTIME_DIR=/tmp/tray-runtime "$dwell" --demo --background >/tmp/tray.log 2>&1 &
 tray_pid=$!
 tray_name=
 for _ in $(seq 50); do
@@ -72,10 +72,10 @@ tray_property() {
 icon_name=$(tray_property IconName)
 icon_path=$(tray_property IconThemePath)
 echo "$tray_name: $icon_name $icon_path"
-[ "$icon_name" = "(<'spentday-symbolic'>,)" ] || fail "wrong tray IconName"
-[ "$icon_path" = "(<'/tmp/tray-runtime/spentday/icons'>,)" ] || fail "wrong tray IconThemePath"
-[ -s /tmp/tray-runtime/spentday/icons/hicolor/scalable/apps/spentday-symbolic.svg ] || fail "missing symbolic icon"
-[ "$(tray_property Id)" = "(<'day.spent.SpentDay.Demo'>,)" ] || fail "wrong demo tray id"
+[ "$icon_name" = "(<'dwell-symbolic'>,)" ] || fail "wrong tray IconName"
+[ "$icon_path" = "(<'/tmp/tray-runtime/dwell/icons'>,)" ] || fail "wrong tray IconThemePath"
+[ -s /tmp/tray-runtime/dwell/icons/hicolor/scalable/apps/dwell-symbolic.svg ] || fail "missing symbolic icon"
+[ "$(tray_property Id)" = "(<'dev.cravenceiling.Dwell.Demo'>,)" ] || fail "wrong demo tray id"
 [ "$(tray_property ItemIsMenu)" = "(<true>,)" ] || fail "tray ItemIsMenu is not true"
 # GNOME AppIndicator and Plasma before 6.4 open the menu only when Activate is unknown.
 if gdbus call --session --dest "$tray_name" --object-path /StatusNotifierItem \
@@ -102,8 +102,8 @@ gdbus call --session --dest "$tray_name" --object-path /MenuBar \
   --method com.canonical.dbusmenu.Event "$open_item" clicked '<0>' 0 || fail "second tray Open Dashboard click"
 sleep 1
 [ "$(xdotool search --onlyvisible --pid "$tray_pid")" = "$tray_window" ] || fail "a second Open Dashboard closed or replaced the dashboard"
-quit_item=$(printf '%s\n' "$menu" | sed -n "s/.*(\([0-9][0-9]*\), {'label': <'Quit Spent Day'>}).*/\1/p")
-[ -n "$quit_item" ] || fail "no Quit Spent Day menu item"
+quit_item=$(printf '%s\n' "$menu" | sed -n "s/.*(\([0-9][0-9]*\), {'label': <'Quit Dwell'>}).*/\1/p")
+[ -n "$quit_item" ] || fail "no Quit Dwell menu item"
 gdbus call --session --dest "$tray_name" --object-path /MenuBar \
   --method com.canonical.dbusmenu.Event "$quit_item" clicked '<0>' 0 || true # the app may exit before replying
 for _ in $(seq 50); do
@@ -119,18 +119,18 @@ status=0; wait "$tray_pid" || status=$?
 cat /tmp/tray.log
 [ "$status" = 0 ] || fail "tray Quit exited with status $status"
 
-# Starts `spentday --background` on database $1 and waits until it tracks.
-start_spentday() {
+# Starts `dwell --background` on database $1 and waits until it tracks.
+start_dwell() {
   rm -f "$1" "$1"-wal "$1"-shm
-  SPENTDAY_DB="$1" "$spentday" --background >"$1.log" 2>&1 &
-  spentday_pid=$!
+  DWELL_DB="$1" "$dwell" --background >"$1.log" 2>&1 &
+  dwell_pid=$!
   for _ in $(seq 50); do grep -q "tracking with" "$1.log" 2>/dev/null && break; sleep 0.2; done
   cat "$1.log"
 }
 
-stop_spentday() {
-  kill -TERM "$spentday_pid"
-  wait "$spentday_pid" || true
+stop_dwell() {
+  kill -TERM "$dwell_pid"
+  wait "$dwell_pid" || true
 }
 
 # Prints the spans of database $1 as a table and checks them with the Python expression $2,
@@ -154,7 +154,7 @@ PY
 }
 
 # Fails when database $1, its WAL or its shared memory file holds any of the strings $2...,
-# compared without case. Spent Day stores app ids, domains and times, never a URL or a title.
+# compared without case. Dwell stores app ids, domains and times, never a URL or a title.
 not_on_disk() {
   db=$1; shift
   for text in "$@"; do
@@ -167,9 +167,9 @@ not_on_disk() {
 step "demo treemap screenshots"
 "$here/../snapshot.sh"
 
-step "a database that will not open shows a fatal window, then Spent Day exits"
+step "a database that will not open shows a fatal window, then Dwell exits"
 printf 'not a database' > /tmp/bad.db
-SPENTDAY_DB=/tmp/bad.db "$spentday" --background >/tmp/bad.log 2>&1 &
+DWELL_DB=/tmp/bad.db "$dwell" --background >/tmp/bad.log 2>&1 &
 bad_pid=$!
 bad_window=$(timeout 10 xdotool search --sync --onlyvisible --pid "$bad_pid" | head -1) || fail "no fatal window for a bad database"
 sleep 1
@@ -179,25 +179,25 @@ cat /tmp/bad.log
 [ "$status" = 3 ] || fail "exit status $status after a bad database"
 
 step "X11: focus switches between two xterms"
-start_spentday /tmp/e2e.db
-xterm -class SpentDayA -T "spentday window A" -e sleep 600 &
+start_dwell /tmp/e2e.db
+xterm -class DwellA -T "dwell window A" -e sleep 600 &
 xterm_a_pid=$!
-xterm -class SpentDayB -T "spentday window B" -e sleep 600 &
+xterm -class DwellB -T "dwell window B" -e sleep 600 &
 xterm_b_pid=$!
-xdotool search --sync --class SpentDayA >/dev/null
-xdotool search --sync --class SpentDayB >/dev/null
+xdotool search --sync --class DwellA >/dev/null
+xdotool search --sync --class DwellB >/dev/null
 for _ in 1 2 3; do
-  xdotool search --class SpentDayA windowactivate --sync; sleep 6
-  xdotool search --class SpentDayB windowactivate --sync; sleep 6
+  xdotool search --class DwellA windowactivate --sync; sleep 6
+  xdotool search --class DwellB windowactivate --sync; sleep 6
 done
 kill "$xterm_a_pid" "$xterm_b_pid"
 wait "$xterm_a_pid" 2>/dev/null || true
 wait "$xterm_b_pid" 2>/dev/null || true
 sleep 2
 check_spans /tmp/e2e.db \
-  'ids[-6:] == ["SpentDayA", "SpentDayB"] * 3 and all(4.5 <= (s["end_ms"] - s["start_ms"]) / 1000 <= 8 for s in spans[-6:-1])' \
+  'ids[-6:] == ["DwellA", "DwellB"] * 3 and all(4.5 <= (s["end_ms"] - s["start_ms"]) / 1000 <= 8 for s in spans[-6:-1])' \
   || fail "X11 spans"
-not_on_disk /tmp/e2e.db "spentday window"
+not_on_disk /tmp/e2e.db "dwell window"
 
 mkdir -p /tmp/site
 printf '<title>Alpha page</title><h1>Alpha</h1>' > /tmp/site/alpha.html
@@ -252,16 +252,16 @@ check_spans /tmp/e2e.db \
 not_on_disk /tmp/e2e.db alpha beta
 
 step "extension: the popup's health check"
-curl -sf -D /tmp/health.headers -H 'Origin: chrome-extension://spentdaytest' http://127.0.0.1:7853/v1/health >/tmp/health.json \
+curl -sf -D /tmp/health.headers -H 'Origin: chrome-extension://dwelltest' http://127.0.0.1:7853/v1/health >/tmp/health.json \
   || fail "health request"
 cat /tmp/health.json; echo
 [ "$(cat /tmp/health.json)" = "{\"ok\":true,\"device\":\"$(hostname)\"}" ] || fail "health body"
-grep -qi '^access-control-allow-origin: chrome-extension://spentdaytest' /tmp/health.headers || fail "health CORS header"
+grep -qi '^access-control-allow-origin: chrome-extension://dwelltest' /tmp/health.headers || fail "health CORS header"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://example.com' http://127.0.0.1:7853/v1/health)" = 403 ] \
   || fail "health answered a web page"
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7853/v1/health)" = 403 ] \
   || fail "health answered a request with no Origin"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: rebind.example:7853' -H 'Origin: chrome-extension://spentdaytest' http://127.0.0.1:7853/v1/health)" = 403 ] \
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: rebind.example:7853' -H 'Origin: chrome-extension://dwelltest' http://127.0.0.1:7853/v1/health)" = 403 ] \
   || fail "health answered a request for another host"
 # Chromium derives an unpacked extension's id from its path.
 ext_id=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:32].translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop")))' "$root/extension")
@@ -277,23 +277,23 @@ import -window root -crop 1100x260+0+0 +repage "$shots/extension-popup.png"
 stop_chromium
 
 step "real dashboard smoke screenshot"
-SPENTDAY_DB=/tmp/e2e.db "$spentday" >/tmp/real-window.log 2>&1 &
+DWELL_DB=/tmp/e2e.db "$dwell" >/tmp/real-window.log 2>&1 &
 real_pid=$!
 wait "$real_pid"
-real_window=$(timeout 15 xdotool search --sync --onlyvisible --all --pid "$spentday_pid" --name '^Spent Day$' | head -1)
+real_window=$(timeout 15 xdotool search --sync --onlyvisible --all --pid "$dwell_pid" --name '^Dwell$' | head -1)
 sleep 3
 import -window "$real_window" "$shots/dashboard-real.png"
 cat /tmp/real-window.log
-stop_spentday
+stop_dwell
 
 step "X11: idle past the threshold ends the span at the last input"
 xdotool mousemove 10 10
-export SPENTDAY_AWAY_AFTER_SECS=8
-start_spentday /tmp/away.db
-unset SPENTDAY_AWAY_AFTER_SECS
-xterm -class SpentDayIdle -T "spentday idle" -e sleep 600 &
+export DWELL_AWAY_AFTER_SECS=8
+start_dwell /tmp/away.db
+unset DWELL_AWAY_AFTER_SECS
+xterm -class DwellIdle -T "dwell idle" -e sleep 600 &
 xterm_idle_pid=$!
-xdotool search --sync --class SpentDayIdle windowactivate --sync >/dev/null
+xdotool search --sync --class DwellIdle windowactivate --sync >/dev/null
 sleep 3
 xdotool mousemove 300 300
 input=$(date +%s%3N)
@@ -301,67 +301,67 @@ sleep 20
 xdotool mousemove 320 320
 back=$(date +%s%3N)
 sleep 6
-stop_spentday
+stop_dwell
 kill "$xterm_idle_pid"
 wait "$xterm_idle_pid" 2>/dev/null || true
 check_spans /tmp/away.db \
-  "(lambda idle: len(idle) >= 2 and abs(idle[0]['end_ms'] - $input) <= 1500 and $back <= idle[-1]['start_ms'] <= $back + 2000)([s for s in spans if s['app_id'] == 'SpentDayIdle' and s['end_ms'] > s['start_ms']])" \
+  "(lambda idle: len(idle) >= 2 and abs(idle[0]['end_ms'] - $input) <= 1500 and $back <= idle[-1]['start_ms'] <= $back + 2000)([s for s in spans if s['app_id'] == 'DwellIdle' and s['end_ms'] > s['start_ms']])" \
   || fail "away spans"
 
 step "a swaymsg that never answers is killed, and quitting still takes under 4 s"
 mkdir -p /tmp/hang
 printf '#!/bin/sh\nsleep 600\n' > /tmp/hang/swaymsg
 chmod +x /tmp/hang/swaymsg
-export SPENTDAY_COLLECTOR=sway PATH="/tmp/hang:$PATH"
-start_spentday /tmp/hang.db
-unset SPENTDAY_COLLECTOR
+export DWELL_COLLECTOR=sway PATH="/tmp/hang:$PATH"
+start_dwell /tmp/hang.db
+unset DWELL_COLLECTOR
 export PATH="${PATH#/tmp/hang:}"
 sleep 4
 grep -q "swaymsg did not answer within 1 s" /tmp/hang.db.log || fail "no swaymsg timeout"
 quit_at=$(date +%s%3N)
-stop_spentday
+stop_dwell
 quit_ms=$(( $(date +%s%3N) - quit_at ))
 echo "quit took $quit_ms ms"
 [ "$quit_ms" -lt 4000 ] || fail "quitting took $quit_ms ms"
 
-step "GNOME: the extension answers Spent Day and turns down other callers"
+step "GNOME: the extension answers Dwell and turns down other callers"
 gjs -m "$here/tests/gnome-shell.js" "$here/gnome-extension/extension.js" org.gnome.Nautilus >/tmp/shell.log 2>&1 &
 shell_pid=$!
 for _ in $(seq 50); do grep -q ready /tmp/shell.log && break; sleep 0.2; done
 cat /tmp/shell.log
 ask_extension() {
-  gdbus call --session --dest org.gnome.Shell --object-path /day/spent/SpentDay/Focus \
-    --method day.spent.SpentDay.Focus.Get 2>&1
+  gdbus call --session --dest org.gnome.Shell --object-path /dev/cravenceiling/Dwell/Focus \
+    --method dev.cravenceiling.Dwell.Focus.Get 2>&1
 }
-ask_extension | grep -q AccessDenied || fail "the extension answered a caller that is not Spent Day"
-export SPENTDAY_COLLECTOR=gnome
-start_spentday /tmp/gnome.db
+ask_extension | grep -q AccessDenied || fail "the extension answered a caller that is not Dwell"
+export DWELL_COLLECTOR=gnome
+start_dwell /tmp/gnome.db
 tracking=$(date +%s%3N)
-unset SPENTDAY_COLLECTOR
+unset DWELL_COLLECTOR
 sleep 6
-ask_extension | grep -q AccessDenied || fail "the extension answered another caller while Spent Day runs"
+ask_extension | grep -q AccessDenied || fail "the extension answered another caller while Dwell runs"
 # 6 is DBUS_NAME_FLAG_REPLACE_EXISTING with DBUS_NAME_FLAG_DO_NOT_QUEUE, and 3 is
 # DBUS_REQUEST_NAME_REPLY_EXISTS.
 taken=$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
-  --method org.freedesktop.DBus.RequestName day.spent.SpentDay.Focus 6)
-[ "$taken" = "(uint32 3,)" ] || fail "another connection took the focus name from Spent Day: $taken"
+  --method org.freedesktop.DBus.RequestName dev.cravenceiling.Dwell.Focus 6)
+[ "$taken" = "(uint32 3,)" ] || fail "another connection took the focus name from Dwell: $taken"
 sleep 6
 stopping=$(date +%s%3N)
-stop_spentday
-# Exactly one span, which starts when tracking starts and ends when Spent Day stops.
+stop_dwell
+# Exactly one span, which starts when tracking starts and ends when Dwell stops.
 check_spans /tmp/gnome.db \
   "len(spans) == 1 and spans[0]['app_id'] == 'org.gnome.Nautilus' \
    and $tracking - 1000 <= spans[0]['start_ms'] <= $tracking + 1500 \
    and $stopping - 100 <= spans[0]['end_ms'] <= $stopping + 3000" \
   || fail "GNOME spans"
 
-step "GNOME: with the focus name held by another program, Spent Day says so and exits"
+step "GNOME: with the focus name held by another program, Dwell says so and exits"
 gjs -c 'const {Gio, GLib} = imports.gi;
-  Gio.bus_own_name(Gio.BusType.SESSION, "day.spent.SpentDay.Focus", Gio.BusNameOwnerFlags.NONE, null, () => print("held"), null);
+  Gio.bus_own_name(Gio.BusType.SESSION, "dev.cravenceiling.Dwell.Focus", Gio.BusNameOwnerFlags.NONE, null, () => print("held"), null);
   new GLib.MainLoop(null, false).run();' >/tmp/holder.log 2>&1 &
 holder_pid=$!
 for _ in $(seq 50); do grep -q held /tmp/holder.log && break; sleep 0.2; done
-SPENTDAY_COLLECTOR=gnome SPENTDAY_DB=/tmp/held.db "$spentday" --background >/tmp/held.log 2>&1 &
+DWELL_COLLECTOR=gnome DWELL_DB=/tmp/held.db "$dwell" --background >/tmp/held.log 2>&1 &
 held_pid=$!
 held_window=$(timeout 10 xdotool search --sync --onlyvisible --pid "$held_pid" | head -1) || fail "no fatal window when the focus name is held"
 sleep 1
@@ -369,7 +369,7 @@ xdotool windowactivate --sync "$held_window" key Escape
 status=0; wait "$held_pid" || status=$?
 cat /tmp/held.log
 [ "$status" = 3 ] || fail "exit status $status with the focus name held"
-grep -q "Another program holds the session bus name day.spent.SpentDay.Focus" /tmp/held.log || fail "no reason in the log"
+grep -q "Another program holds the session bus name dev.cravenceiling.Dwell.Focus" /tmp/held.log || fail "no reason in the log"
 kill "$holder_pid" "$shell_pid"
 
 step "Sway: focus switches between two foot windows (headless)"
@@ -383,26 +383,26 @@ SWAYSOCK="$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock)"
 WAYLAND_DISPLAY="$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-? | head -1)")"
 export SWAYSOCK WAYLAND_DISPLAY
 unset DISPLAY
-start_spentday /tmp/sway.db
-swaymsg -q exec 'foot -a spentday.foot.a -T "sway window A"'
-swaymsg -q exec 'foot -a spentday.foot.b -T "sway window B"'
+start_dwell /tmp/sway.db
+swaymsg -q exec 'foot -a dwell.foot.a -T "sway window A"'
+swaymsg -q exec 'foot -a dwell.foot.b -T "sway window B"'
 sleep 2
 for _ in 1 2 3; do
-  swaymsg -q '[app_id="spentday.foot.a"] focus'; sleep 6
-  swaymsg -q '[app_id="spentday.foot.b"] focus'; sleep 6
+  swaymsg -q '[app_id="dwell.foot.a"] focus'; sleep 6
+  swaymsg -q '[app_id="dwell.foot.b"] focus'; sleep 6
 done
-stop_spentday
+stop_dwell
 check_spans /tmp/sway.db \
-  'ids[-6:] == ["spentday.foot.a", "spentday.foot.b"] * 3' \
+  'ids[-6:] == ["dwell.foot.a", "dwell.foot.b"] * 3' \
   || fail "Sway spans"
 not_on_disk /tmp/sway.db "sway window"
 
 step "Sway: ext-idle-notify-v1 reports idle and resumed input (headless, no input devices)"
-export SPENTDAY_AWAY_AFTER_SECS=5
-start_spentday /tmp/sway-idle.db
-unset SPENTDAY_AWAY_AFTER_SECS
+export DWELL_AWAY_AFTER_SECS=5
+start_dwell /tmp/sway-idle.db
+unset DWELL_AWAY_AFTER_SECS
 grep -q "no idle source" /tmp/sway-idle.db.log && fail "no idle source on Sway"
-swaymsg -q '[app_id="spentday.foot.a"] focus'
+swaymsg -q '[app_id="dwell.foot.a"] focus'
 sleep 12
 swaymsg -q 'seat - cursor move 5 5'
 resumed=$(date +%s%3N)
@@ -411,7 +411,7 @@ resumed=$(date +%s%3N)
 sleep 2.5
 swaymsg -q 'seat - cursor move 5 5'
 sleep 2.5
-stop_spentday
+stop_dwell
 kill "$sway_pid"
 check_spans /tmp/sway-idle.db \
   "sum(s['end_ms'] - s['start_ms'] for s in spans if s['start_ms'] < $resumed - 1000) == 0 \
@@ -423,45 +423,45 @@ rm -rf /tmp/install && mkdir -p /tmp/install/bin /tmp/install/target/release /tm
 printf '#!/bin/sh\necho "cargo $*" >> /tmp/install/calls\n' > /tmp/install/bin/cargo
 printf '#!/bin/sh\necho "systemctl $*" >> /tmp/install/calls\n[ "$2" = show-environment ] && printf "%%s\\n" $FAKE_MANAGER_ENV\nexit 0\n' > /tmp/install/bin/systemctl
 chmod +x /tmp/install/bin/*
-cp "$spentday" /tmp/install/target/release/spentday
-install_spentday() {
+cp "$dwell" /tmp/install/target/release/dwell
+install_dwell() {
   env -u DISPLAY -u WAYLAND_DISPLAY -u SWAYSOCK -u HYPRLAND_INSTANCE_SIGNATURE -u XDG_CURRENT_DESKTOP PATH="/tmp/install/bin:$PATH" HOME=/tmp/install/home TMPDIR=/tmp/install/tmp \
     CARGO_TARGET_DIR=/tmp/install/target "$@" "$here/install.sh" "${install_mode:---systemd}" >/tmp/install/out 2>&1 \
     || { cat /tmp/install/out; fail "install.sh"; }
   cat /tmp/install/out
 }
-install_spentday XDG_CURRENT_DESKTOP=test
-install_spentday XDG_CURRENT_DESKTOP=test
+install_dwell XDG_CURRENT_DESKTOP=test
+install_dwell XDG_CURRENT_DESKTOP=test
 cat /tmp/install/calls
-cmp /tmp/install/home/.local/bin/spentday "$spentday" || fail "install.sh did not install from CARGO_TARGET_DIR"
-grep -qx 'ExecStart="/tmp/install/home/.local/bin/spentday" --background' /tmp/install/home/.config/systemd/user/spentday.service \
+cmp /tmp/install/home/.local/bin/dwell "$dwell" || fail "install.sh did not install from CARGO_TARGET_DIR"
+grep -qx 'ExecStart="/tmp/install/home/.local/bin/dwell" --background' /tmp/install/home/.config/systemd/user/dwell.service \
   || fail "ExecStart"
-grep -qx 'RestartPreventExitStatus=3 4' /tmp/install/home/.config/systemd/user/spentday.service \
+grep -qx 'RestartPreventExitStatus=3 4' /tmp/install/home/.config/systemd/user/dwell.service \
   || fail "the service restarts after a fatal window the user closed (3) or without Vulkan (4)"
-[ "$(grep -cx 'systemctl --user restart spentday.service' /tmp/install/calls)" = 2 ] || fail "reruns restart the service"
+[ "$(grep -cx 'systemctl --user restart dwell.service' /tmp/install/calls)" = 2 ] || fail "reruns restart the service"
 grep -q -- '--now' /tmp/install/calls && fail "install.sh still uses enable --now"
 [ -z "$(ls -A /tmp/install/tmp)" ] || fail "install.sh left temporary files"
-install_spentday XDG_CURRENT_DESKTOP=sway WAYLAND_DISPLAY=wayland-1 SWAYSOCK=/run/user/1000/sway-ipc.sock \
+install_dwell XDG_CURRENT_DESKTOP=sway WAYLAND_DISPLAY=wayland-1 SWAYSOCK=/run/user/1000/sway-ipc.sock \
   FAKE_MANAGER_ENV="HOME=/tmp/install/home DISPLAY=:0"
 grep -qxF 'To fix it, add to your Sway config:  exec systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP, then log in again.' /tmp/install/out \
   || fail "no import-environment line for Sway"
-install_spentday XDG_CURRENT_DESKTOP=Hyprland WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=abc \
+install_dwell XDG_CURRENT_DESKTOP=Hyprland WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=abc \
   FAKE_MANAGER_ENV="WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=Hyprland"
 grep -qxF 'To fix it, add to hyprland.conf:  exec-once = dbus-update-activation-environment --systemd HYPRLAND_INSTANCE_SIGNATURE, then log in again.' /tmp/install/out \
   || fail "no dbus-update-activation-environment line for Hyprland"
 
 step "install.sh: a prefix with spaces loads in systemd and launches through GIO"
-spaced='/tmp/install/my apps/spent day'
-install_spentday XDG_CURRENT_DESKTOP=test PREFIX="$spaced"
-unit=/tmp/install/home/.config/systemd/user/spentday.service
+spaced='/tmp/install/my apps/dwell'
+install_dwell XDG_CURRENT_DESKTOP=test PREFIX="$spaced"
+unit=/tmp/install/home/.config/systemd/user/dwell.service
 grep ExecStart "$unit"
 mkdir -p -m 700 /tmp/install/runtime
 verified=$(XDG_RUNTIME_DIR=/tmp/install/runtime systemd-analyze verify --user "$unit" 2>&1) || { echo "$verified"; fail "systemd-analyze verify"; }
 [ -z "$verified" ] || { echo "$verified"; fail "systemd-analyze verify complained"; }
-install_mode=--autostart install_spentday XDG_CURRENT_DESKTOP=test PREFIX="$spaced"
+install_mode=--autostart install_dwell XDG_CURRENT_DESKTOP=test PREFIX="$spaced"
 # The stub records the arguments GIO starts it with.
-printf '#!/bin/sh\nprintf "%%s\\n" "$0" "$@" > /tmp/install/argv\n' > "$spaced/bin/spentday"
-for entry in "$spaced/share/applications/day.spent.SpentDay.desktop" /tmp/install/home/.config/autostart/day.spent.SpentDay.desktop; do
+printf '#!/bin/sh\nprintf "%%s\\n" "$0" "$@" > /tmp/install/argv\n' > "$spaced/bin/dwell"
+for entry in "$spaced/share/applications/dev.cravenceiling.Dwell.desktop" /tmp/install/home/.config/autostart/dev.cravenceiling.Dwell.desktop; do
   rm -f /tmp/install/argv
   gjs -c 'const {Gio} = imports.gi;
     const app = Gio.DesktopAppInfo.new_from_filename(ARGV[0]);
@@ -469,7 +469,7 @@ for entry in "$spaced/share/applications/day.spent.SpentDay.desktop" /tmp/instal
     app.launch([], null);' "$entry" || fail "GIO could not launch $entry"
   for _ in $(seq 25); do [ -s /tmp/install/argv ] && break; sleep 0.2; done
   cat /tmp/install/argv
-  [ "$(head -1 /tmp/install/argv)" = "$spaced/bin/spentday" ] || fail "GIO started the wrong binary from $entry"
+  [ "$(head -1 /tmp/install/argv)" = "$spaced/bin/dwell" ] || fail "GIO started the wrong binary from $entry"
 done
 [ "$(sed -n 2p /tmp/install/argv)" = --background ] || fail "the autostart entry lost --background"
 

@@ -1,5 +1,5 @@
-// Exports the focused window's app id on the session bus as org.gnome.Shell /day/spent/SpentDay/Focus.
-// Spent Day polls Get() once a second. Only the owner of day.spent.SpentDay.Focus, which Spent Day
+// Exports the focused window's app id on the session bus as org.gnome.Shell /dev/cravenceiling/Dwell/Focus.
+// Dwell polls Get() once a second. Only the owner of dev.cravenceiling.Dwell.Focus, which Dwell
 // takes when it starts, gets an answer. Other apps on the session bus, including Flatpak apps
 // that may talk to org.gnome.Shell, are turned down.
 
@@ -7,21 +7,21 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-const READER = 'day.spent.SpentDay.Focus';
+const READER = 'dev.cravenceiling.Dwell.Focus';
 
 const IFACE = `
 <node>
-  <interface name="day.spent.SpentDay.Focus">
+  <interface name="dev.cravenceiling.Dwell.Focus">
     <method name="Get">
       <arg type="s" direction="out" name="app_id"/>
     </method>
   </interface>
 </node>`;
 
-export default class SpentDayFocus extends Extension {
+export default class DwellFocus extends Extension {
     enable() {
         this._object = Gio.DBusExportedObject.wrapJSObject(IFACE, this);
-        this._object.export(Gio.DBus.session, '/day/spent/SpentDay/Focus');
+        this._object.export(Gio.DBus.session, '/dev/cravenceiling/Dwell/Focus');
     }
 
     disable() {

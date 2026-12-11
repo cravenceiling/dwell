@@ -3,8 +3,8 @@ use crate::platform::{Instance, OnActivate};
 use zbus::blocking::{Connection, connection::Builder};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
-const PATH: &str = "/day/spent/SpentDay";
-const INTERFACE: &str = "day.spent.SpentDay";
+const PATH: &str = "/dev/cravenceiling/Dwell";
+const INTERFACE: &str = "dev.cravenceiling.Dwell";
 
 pub struct InstanceGuard {
     _connection: Connection,
@@ -12,7 +12,7 @@ pub struct InstanceGuard {
 
 struct Activation(OnActivate);
 
-#[zbus::interface(name = "day.spent.SpentDay")]
+#[zbus::interface(name = "dev.cravenceiling.Dwell")]
 impl Activation {
     fn activate(&self, show: bool, token: String) {
         (self.0)(show, token);
@@ -27,14 +27,14 @@ pub fn claim_instance(demo: bool, show: bool, on_activate: OnActivate) -> Instan
         .unwrap_or_default();
     claim(demo, show, token, on_activate).unwrap_or_else(|error| {
         // Continuing without the name could start a second tracker against the same database.
-        eprintln!("spentday: could not register or activate the running app: {error}");
+        eprintln!("dwell: could not register or activate the running app: {error}");
         std::process::exit(1)
     })
 }
 
 fn claim(demo: bool, show: bool, token: String, on_activate: OnActivate) -> zbus::Result<Instance> {
     let name = if demo {
-        "day.spent.SpentDay.Demo"
+        "dev.cravenceiling.Dwell.Demo"
     } else {
         INTERFACE
     };
@@ -55,6 +55,57 @@ fn claim(demo: bool, show: bool, token: String, on_activate: OnActivate) -> zbus
             Ok(Instance::Forwarded)
         }
         Err(error) => Err(error),
+    }
+}
+
+pub(super) fn stop_legacy() -> bool {
+    let result = (|| -> zbus::Result<bool> {
+        let connection = dbus::session()?;
+        let bus = dbus::proxy(
+            &connection,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )?;
+        let running: bool = bus.call("NameHasOwner", &("day.spent.SpentDay",))?;
+        if !running {
+            return Ok(true);
+        }
+        let owner: String = bus.call("GetNameOwner", &("day.spent.SpentDay",))?;
+        let pid: u32 = bus.call("GetConnectionUnixProcessID", &(owner,))?;
+        let Ok(pid) = i32::try_from(pid) else {
+            return Ok(false);
+        };
+        if pid <= 0 {
+            return Ok(false);
+        }
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+        for _ in 0..50 {
+            if unsafe { libc::kill(pid, 0) } == -1
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Ok(false)
+    })();
+    match result {
+        Ok(true) => true,
+        Ok(false) => {
+            eprintln!(
+                "dwell: the old app is still running; database migration will wait until the next launch"
+            );
+            false
+        }
+        Err(error) => {
+            eprintln!(
+                "dwell: could not stop the old app; database migration will wait until the next launch: {error}"
+            );
+            false
+        }
     }
 }
 

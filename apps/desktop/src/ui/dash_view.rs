@@ -79,19 +79,19 @@ const fn svg(name: &'static str, body: &'static str) -> Icon {
     }
 }
 static PREV: Icon = svg(
-    "spentday-prev",
+    "dwell-prev",
     r#"<path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 static NEXT: Icon = svg(
-    "spentday-next",
+    "dwell-next",
     r#"<path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 static MORE: Icon = svg(
-    "spentday-more",
+    "dwell-more",
     r#"<circle cx="3.5" cy="8" r="1.4" fill="currentColor"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/><circle cx="12.5" cy="8" r="1.4" fill="currentColor"/>"#,
 );
 static HOURGLASS: Icon = svg(
-    "spentday-hourglass",
+    "dwell-hourglass",
     r#"<path d="M4 2h8M4 14h8M5 2c0 3 3 4 3 6s-3 3-3 6M11 2c0 3-3 4-3 6s3 3 3 6" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
 
@@ -246,9 +246,9 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
                 .on_select_tx(|d: &mut Dash, tx| settings::open(d, tx)),
         )
         .separator()
-        .item(MenuItem::new("About Spent Day").on_select(|d: &mut Dash| d.overlay = Overlay::About))
+        .item(MenuItem::new("About Dwell").on_select(|d: &mut Dash| d.overlay = Overlay::About))
         .item(
-            MenuItem::new("Quit Spent Day")
+            MenuItem::new("Quit Dwell")
                 .shortcut(chord_label("mod+q"))
                 .on_select_tx(|_: &mut Dash, tx| tx.quit()),
         )
@@ -585,12 +585,12 @@ fn glyph() -> El {
 
 fn about(page: &Page) -> El {
     col()
-        .label("About Spent Day")
+        .label("About Dwell")
         .w(380.0)
         .items_center()
         .child(glyph())
         .child(
-            text("Spent Day")
+            text("Dwell")
                 .font(TextStyle::new(22.0, 720.0))
                 .color(page.text)
                 .mt(6.0),
@@ -609,7 +609,7 @@ fn about(page: &Page) -> El {
                 .mt(6.0),
         )
         .child(
-            text("MIT License · The Spent Day contributors")
+            text("MIT License · The Dwell contributors")
                 .font(TextStyle::new(12.0, 450.0))
                 .color(page.faint),
         )
@@ -651,14 +651,14 @@ fn onboarding(page: &Page) -> El {
             )
     };
     col()
-        .label("Welcome to Spent Day")
+        .label("Welcome to Dwell")
         .w(480.0)
         .gap(14.0)
         .child(glyph())
-        .child(text("Welcome to Spent Day").font(TextStyle::new(22.0, 720.0)).color(page.text))
+        .child(text("Welcome to Dwell").font(TextStyle::new(22.0, 720.0)).color(page.text))
         .child(
             text(format!(
-                "Spent Day records which app and website are in front of you, on this {noun} and your other devices. It stores app names, website domains, times and this {noun}'s name. It never stores page addresses, page titles or window titles."
+                "Dwell records which app and website are in front of you, on this {noun} and your other devices. It stores app names, website domains, times and this {noun}'s name. It never stores page addresses, page titles or window titles."
             ))
             .font(TextStyle::new(13.5, 450.0))
             .color(page.text)
@@ -666,7 +666,7 @@ fn onboarding(page: &Page) -> El {
         )
         .child(step(
             "Websites",
-            format!("The system asks once per browser the first time you use Chrome or another Chromium browser on this {noun}. Safari sites are off until you turn them on in Settings. Firefox needs the Spent Day extension."),
+            format!("The system asks once per browser the first time you use Chrome or another Chromium browser on this {noun}. Safari sites are off until you turn them on in Settings. Firefox needs the Dwell extension."),
             258.0,
         ))
         .child(step(

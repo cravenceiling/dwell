@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="apps/desktop/linux/data/icons/day.spent.SpentDay.svg" alt="" width="88" height="88">
+  <img src="apps/desktop/linux/data/icons/dev.cravenceiling.Dwell.svg" alt="" width="88" height="88">
 </p>
 
-<h1 align="center">Spent Day</h1>
+<h1 align="center">Dwell</h1>
 
 <p align="center">
   Screen time for all your devices, in one dashboard.<br>
@@ -21,7 +21,7 @@
   <img src="apps/android/screenshots/dashboard.png" alt="The Android dashboard" height="320">
 </p>
 
-Spent Day records which app, and which website, is in front of you on your Mac, your Linux machine and your Android phone. Sync puts them all on one dashboard. If your browser had 2 hours today, Spent Day shows how much of that went to YouTube, GitHub or the news.
+Dwell records which app, and which website, is in front of you on your Mac, your Linux machine and your Android phone. Sync puts them all on one dashboard. If your browser had 2 hours today, Dwell shows how much of that went to YouTube, GitHub or the news.
 
 - **All your devices.** Every device shows one dashboard with the time from all of them.
 - **Sites, not just apps.** Browser time is split by domain. Private windows report no site. Safari sites stay off unless enabled, because Safari cannot identify private windows.
@@ -44,7 +44,7 @@ apps/desktop/macos/install.sh
 On Linux x86_64:
 
 ```sh
-curl -fsSL https://github.com/cravenceiling/spent-day/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/cravenceiling/dwell/releases/latest/download/install.sh | sh
 ```
 
 The installer chooses a package for the distribution, enables start at login and starts tracking. If no Vulkan driver is installed, it asks before adding one. Settings > Launch at login turns off the XDG autostart entry. Remove a manually added compositor startup line from its config to turn that off. On Sway, i3 and Hyprland without an active XDG autostart target, the installer prints the compositor startup line to add. Hyprland under uwsm, including Omarchy, uses the normal autostart entry.
@@ -56,9 +56,9 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx
 apps/desktop/linux/install.sh
 ```
 
-macOS starts in the menu bar, with onboarding on the first launch. Linux opens the dashboard. Closing the dashboard keeps tracking. `--background` or `-b` starts without a window; `--dashboard` opens it; `--settings` opens its Settings overlay; `--day YYYY-MM-DD` selects a date, with invalid dates falling back to today. `--demo` uses sample data without opening the database or starting tracking, the extension listener or automatic sync. The last launch flag wins. Use Quit Spent Day or Cmd/Ctrl+Q to stop and flush tracking.
+macOS starts in the menu bar, with onboarding on the first launch. Linux opens the dashboard. Closing the dashboard keeps tracking. `--background` or `-b` starts without a window; `--dashboard` opens it; `--settings` opens its Settings overlay; `--day YYYY-MM-DD` selects a date, with invalid dates falling back to today. `--demo` uses sample data without opening the database or starting tracking, the extension listener or automatic sync. The last launch flag wins. Use Quit Dwell or Cmd/Ctrl+Q to stop and flush tracking.
 
-To sync, run [`spentday-server`](server/README.md) behind HTTPS, create a sync code on one device, and join with it on the others.
+To sync, run [`dwell-server`](server/README.md) behind HTTPS, create a sync code on one device, and join with it on the others.
 
 ## Android and browser extension
 
@@ -66,15 +66,15 @@ To sync, run [`spentday-server`](server/README.md) behind HTTPS, create a sync c
 
 ## Releases
 
-Download from [Releases](https://github.com/cravenceiling/spent-day/releases):
+Download from [Releases](https://github.com/cravenceiling/dwell/releases):
 
 | Platform | Download | Get started |
 |---|---|---|
-| macOS 14+, Apple Silicon | `SpentDay-<version>-arm64.dmg` | Open it and drag Spent Day to Applications. |
-| Debian 13 / Ubuntu 24.04+, x86_64 | `spentday_<version>-1_amd64.deb` | `sudo apt install ./spentday_<version>-1_amd64.deb` |
-| Linux, x86_64, glibc 2.35+ | `SpentDay-<version>-x86_64.AppImage` | `chmod +x SpentDay-*.AppImage`, then `./SpentDay-<version>-x86_64.AppImage` |
-| Arch Linux, x86_64 | `spentday-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./spentday-<version>-1-x86_64.pkg.tar.zst` |
-| Android 8+, arm64 or x86_64 | `SpentDay-<version>.apk` | `adb install -r SpentDay-<version>.apk`, or open it on your phone and allow installing from the browser. |
+| macOS 14+, Apple Silicon | `Dwell-<version>-arm64.dmg` | Open it and drag Dwell to Applications. |
+| Debian 13 / Ubuntu 24.04+, x86_64 | `dwell_<version>-1_amd64.deb` | `sudo apt install ./dwell_<version>-1_amd64.deb` |
+| Linux, x86_64, glibc 2.35+ | `Dwell-<version>-x86_64.AppImage` | `chmod +x Dwell-*.AppImage`, then `./Dwell-<version>-x86_64.AppImage` |
+| Arch Linux, x86_64 | `dwell-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./dwell-<version>-1-x86_64.pkg.tar.zst` |
+| Android 8+, arm64 or x86_64 | `Dwell-<version>.apk` | `adb install -r Dwell-<version>.apk`, or open it on your phone and allow installing from the browser. |
 
 The macOS app is not notarized. After each download, allow the blocked launch in System Settings > Privacy & Security > Open Anyway.
 
@@ -82,9 +82,9 @@ The `.deb` is built on Ubuntu 24.04 and requires glibc 2.39 or later. The AppIma
 
 Before moving from a source `install.sh` installation to the `.deb`, remove the old user binary, desktop entries, icon, unit and helpers using the [migration commands](apps/desktop/README.md#debian-and-ubuntu). They otherwise shadow the package.
 
-For manual installs, open Spent Day and turn on Settings > Launch at login. The toggle also recognizes and can disable an enabled `spentday.service` user unit. To use that unit instead, run `systemctl --user enable --now spentday` as your desktop user. Choose one startup method. The unit needs the compositor environment described under [Linux sessions](apps/desktop/README.md#linux-sessions).
+For manual installs, open Dwell and turn on Settings > Launch at login. The toggle also recognizes and can disable an enabled `dwell.service` user unit. To use that unit instead, run `systemctl --user enable --now dwell` as your desktop user. Choose one startup method. The unit needs the compositor environment described under [Linux sessions](apps/desktop/README.md#linux-sessions).
 
-On GNOME 45+ Wayland, run `gnome-extensions enable spentday@spent.day`, then log out and back in. If GNOME does not see the new extension, log out and back in before enabling it too. On Plasma 6 Wayland, run `kwriteconfig6 --file kwinrc --group Plugins --key spentday-focusEnabled true`, then log out and back in. AppImage users must first run `./SpentDay-<version>-x86_64.AppImage --install-helpers` from that session. Debian and Arch packages ship the helpers system-wide. The one-command installer enables those packaged copies and uses `--install-helpers` only for AppImage installs. After helper updates, log out and back in to reload them.
+On GNOME 45+ Wayland, run `gnome-extensions enable dwell@cravenceiling.dev`, then log out and back in. If GNOME does not see the new extension, log out and back in before enabling it too. On Plasma 6 Wayland, run `kwriteconfig6 --file kwinrc --group Plugins --key dwell-focusEnabled true`, then log out and back in. AppImage users must first run `./Dwell-<version>-x86_64.AppImage --install-helpers` from that session. Debian and Arch packages ship the helpers system-wide. The one-command installer enables those packaged copies and uses `--install-helpers` only for AppImage installs. After helper updates, log out and back in to reload them.
 
 To cut a release, set the same version in `apps/desktop/macos/Info.plist`, `apps/desktop/Cargo.toml`, and `packaging/arch/PKGBUILD`, then push a matching tag, such as `git tag v0.1.0 && git push origin v0.1.0`. Use `major.minor.patch` with minor and patch below 100. The release workflow checks the versions, builds all five downloads on standard GitHub-hosted runners, and publishes them using the built-in token. Android uses that version and derives an increasing version code. These runners are free for this public repository. No paid developer account or external service registration is needed. Manual workflow runs upload all five downloads as workflow artifacts without publishing a release. Pull requests that change release files upload the four desktop downloads and build and test a debug APK without the release key.
 
@@ -106,7 +106,7 @@ Android builds require the [Android signing secrets](apps/android/README.md#rele
 | [`apps/android/`](apps/android/README.md) | Kotlin and Jetpack Compose app. |
 | [`extension/`](extension/README.md) | WebExtension for Chrome and Firefox. |
 | [`server/`](server/README.md) | Self-hosted sync server that stores encrypted batches only. |
-| [`cli/`](cli/README.md) | `spentday-cli`, to inspect a database, simulate a device, or sync from a terminal. |
+| [`cli/`](cli/README.md) | `dwell-cli`, to inspect a database, simulate a device, or sync from a terminal. |
 
 ## License
 

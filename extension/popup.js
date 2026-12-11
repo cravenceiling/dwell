@@ -13,8 +13,8 @@ async function health() {
 async function show() {
   const info = await health();
   const [state, title, detail] = info?.ok
-    ? ["connected", "Connected", `Spent Day on ${info.device || "this computer"} is recording which sites you use.`]
-    : ["disconnected", "Not connected", "Start the Spent Day app on this computer. Sites are not recorded until it runs."];
+    ? ["connected", "Connected", `Dwell on ${info.device || "this computer"} is recording which sites you use.`]
+    : ["disconnected", "Not connected", "Start the Dwell app on this computer. Sites are not recorded until it runs."];
   document.getElementById("status").dataset.state = state;
   document.getElementById("title").textContent = title;
   document.getElementById("detail").textContent = detail;

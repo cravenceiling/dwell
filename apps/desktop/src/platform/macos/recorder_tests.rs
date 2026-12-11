@@ -153,10 +153,10 @@ fn away_rolls_back_closed_page_spans() {
         };
         core.heartbeat(
             t0() + at,
-            Some(spentday_core::Activity {
+            Some(dwell_core::Activity {
                 app_id: "com.google.Chrome".into(),
                 app_name: "Chrome".into(),
-                web: Some(spentday_core::WebPage { url: url.into() }),
+                web: Some(dwell_core::WebPage { url: url.into() }),
             }),
         )
         .unwrap();
@@ -175,7 +175,7 @@ fn no_page_clears_only_on_transition_and_unknown_keeps_extension_hints() {
     core.web_hint(
         t0(),
         "chrome".into(),
-        spentday_core::WebPage {
+        dwell_core::WebPage {
             url: "https://a.example/".into(),
         },
     )
@@ -186,7 +186,7 @@ fn no_page_clears_only_on_transition_and_unknown_keeps_extension_hints() {
     core.web_hint(
         t0() + 2_000,
         "chrome".into(),
-        spentday_core::WebPage {
+        dwell_core::WebPage {
             url: "https://b.example/".into(),
         },
     )

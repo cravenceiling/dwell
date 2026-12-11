@@ -250,8 +250,8 @@ mod tests {
 
     #[test]
     fn unknown_id_is_its_own_name() {
-        assert_eq!(entries("C").name("SpentDayA"), "SpentDayA");
-        assert_eq!(entries("C").info("SpentDayA"), &Info::default());
-        assert_eq!(entries("C").path("SpentDayA"), None);
+        assert_eq!(entries("C").name("DwellA"), "DwellA");
+        assert_eq!(entries("C").info("DwellA"), &Info::default());
+        assert_eq!(entries("C").path("DwellA"), None);
     }
 }

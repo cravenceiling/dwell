@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Dwell
+Comment=Record screen time in the background
+Exec=dwell --background
+Icon=dev.cravenceiling.Dwell
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

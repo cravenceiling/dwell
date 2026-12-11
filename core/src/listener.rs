@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Inner, SpentDayError, WebPage, now_ms};
+use crate::{Inner, DwellError, WebPage, now_ms};
 
 /// Connections served at once. Each runs on its own thread. Past this, a new
 /// connection gets 503 before anything of it is read.
@@ -35,12 +35,12 @@ struct Health<'a> {
     device: &'a str,
 }
 
-pub fn spawn(inner: Arc<Inner>, port: u16) -> Result<(), SpentDayError> {
+pub fn spawn(inner: Arc<Inner>, port: u16) -> Result<(), DwellError> {
     let listener = TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| SpentDayError::Network(format!("cannot listen on 127.0.0.1:{port}: {e}")))?;
+        .map_err(|e| DwellError::Network(format!("cannot listen on 127.0.0.1:{port}: {e}")))?;
     let open = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
-        .name("spentday-web-listener".into())
+        .name("dwell-web-listener".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 // Accept fails when the process is out of file descriptors.
@@ -57,14 +57,14 @@ pub fn spawn(inner: Arc<Inner>, port: u16) -> Result<(), SpentDayError> {
                 let inner = inner.clone();
                 // A thread that fails to start drops its closure, and with it the slot.
                 let _ = std::thread::Builder::new()
-                    .name("spentday-web-request".into())
+                    .name("dwell-web-request".into())
                     .spawn(move || {
                         let _slot = slot;
                         serve(&inner, stream, port);
                     });
             }
         })
-        .map_err(|e| SpentDayError::Network(e.to_string()))?;
+        .map_err(|e| DwellError::Network(e.to_string()))?;
     Ok(())
 }
 

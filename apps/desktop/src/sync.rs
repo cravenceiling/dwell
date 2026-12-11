@@ -1,8 +1,8 @@
 //! One sync worker at a time; configuration generations keep old results out of the UI.
 
 use crate::app::Shared;
+use dwell_core::{SyncConfig, SyncReport};
 use jiff::Timestamp;
-use spentday_core::{SyncConfig, SyncReport};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +191,7 @@ pub fn broadcast(shared: &Arc<Shared>) {
 mod tests {
     use super::*;
     use crate::{demo::Demo, icons, store::Store};
-    use spentday_core::{DayDetail, DayQuery, SpentDayError, Summary, SummaryQuery};
+    use dwell_core::{DayDetail, DayQuery, DwellError, Summary, SummaryQuery};
     use std::sync::{
         Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -208,26 +208,26 @@ mod tests {
         fail_run: AtomicBool,
     }
     impl Store for Fake {
-        fn day(&self, q: DayQuery) -> Result<DayDetail, SpentDayError> {
+        fn day(&self, q: DayQuery) -> Result<DayDetail, DwellError> {
             Ok(Demo::new().day(q))
         }
-        fn summary(&self, q: SummaryQuery) -> Result<Summary, SpentDayError> {
+        fn summary(&self, q: SummaryQuery) -> Result<Summary, DwellError> {
             Ok(Demo::new().summary(q))
         }
         fn new_sync_code(&self) -> String {
             "new-code".into()
         }
-        fn sync_config(&self) -> Result<Option<SyncConfig>, SpentDayError> {
+        fn sync_config(&self) -> Result<Option<SyncConfig>, DwellError> {
             Ok(self.config.lock().unwrap().clone())
         }
-        fn set_sync_config(&self, config: Option<SyncConfig>) -> Result<(), SpentDayError> {
+        fn set_sync_config(&self, config: Option<SyncConfig>) -> Result<(), DwellError> {
             if config.is_none() && self.fail_off.load(Ordering::SeqCst) {
-                return Err(SpentDayError::Storage("read only".into()));
+                return Err(DwellError::Storage("read only".into()));
             }
             *self.config.lock().unwrap() = config;
             Ok(())
         }
-        fn sync_now(&self) -> Result<SyncReport, SpentDayError> {
+        fn sync_now(&self) -> Result<SyncReport, DwellError> {
             let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             self.started.send(n).unwrap();
             self.release
@@ -236,7 +236,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();
             if self.fail_run.load(Ordering::SeqCst) {
-                return Err(SpentDayError::Network("hostile body".into()));
+                return Err(DwellError::Network("hostile body".into()));
             }
             Ok(SyncReport {
                 pushed_spans: n as u64,
@@ -345,7 +345,7 @@ mod tests {
         turn_off(&s, move |r| done.send(r).unwrap());
         assert_eq!(
             result.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Err("Spent Day couldn't read its database. read only".into())
+            Err("Dwell couldn't read its database. read only".into())
         );
         assert!(f.sync_config().unwrap().is_some());
         assert!(s.sync.lock().unwrap().configured);

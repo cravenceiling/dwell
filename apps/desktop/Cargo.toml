@@ -1,31 +1,34 @@
 [package]
-name = "spentday-desktop"
+name = "dwell-desktop"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "Screen time across your devices"
 
 [package.metadata.deb]
-name = "spentday"
-extended-description = "Records screen time in the background and shows it per app and site. Syncs with other devices through spentday-server."
-maintainer = "Spent Day contributors"
-copyright = "2026 Spent Day contributors"
+name = "dwell"
+extended-description = "Records screen time in the background and shows it per app and site. Syncs with other devices through dwell-server."
+maintainer = "Dwell contributors"
+copyright = "2026 Dwell contributors"
 license-file = ["../../LICENSE", "0"]
 depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libx11-6, libx11-xcb1, libxcursor1, libxi6, hicolor-icon-theme"
 recommends = "mesa-vulkan-drivers"
+replaces = "spentday"
+breaks = "spentday"
+conflicts = "spentday"
 assets = [
-    ["target/release/spentday", "usr/bin/spentday", "755"],
-    ["linux/data/day.spent.SpentDay.desktop", "usr/share/applications/day.spent.SpentDay.desktop", "644"],
-    ["linux/data/icons/day.spent.SpentDay.svg", "usr/share/icons/hicolor/scalable/apps/day.spent.SpentDay.svg", "644"],
-    ["../../packaging/linux/build/spentday.service", "usr/lib/systemd/user/spentday.service", "644"],
-    ["linux/gnome-extension/metadata.json", "usr/share/gnome-shell/extensions/spentday@spent.day/metadata.json", "644"],
-    ["linux/gnome-extension/extension.js", "usr/share/gnome-shell/extensions/spentday@spent.day/extension.js", "644"],
-    ["linux/kwin-script/metadata.json", "usr/share/kwin/scripts/spentday-focus/metadata.json", "644"],
-    ["linux/kwin-script/contents/code/main.js", "usr/share/kwin/scripts/spentday-focus/contents/code/main.js", "644"],
+    ["target/release/dwell", "usr/bin/dwell", "755"],
+    ["linux/data/dev.cravenceiling.Dwell.desktop", "usr/share/applications/dev.cravenceiling.Dwell.desktop", "644"],
+    ["linux/data/icons/dev.cravenceiling.Dwell.svg", "usr/share/icons/hicolor/scalable/apps/dev.cravenceiling.Dwell.svg", "644"],
+    ["../../packaging/linux/build/dwell.service", "usr/lib/systemd/user/dwell.service", "644"],
+    ["linux/gnome-extension/metadata.json", "usr/share/gnome-shell/extensions/dwell@cravenceiling.dev/metadata.json", "644"],
+    ["linux/gnome-extension/extension.js", "usr/share/gnome-shell/extensions/dwell@cravenceiling.dev/extension.js", "644"],
+    ["linux/kwin-script/metadata.json", "usr/share/kwin/scripts/dwell-focus/metadata.json", "644"],
+    ["linux/kwin-script/contents/code/main.js", "usr/share/kwin/scripts/dwell-focus/contents/code/main.js", "644"],
 ]
 
 [[bin]]
-name = "spentday"
+name = "dwell"
 path = "src/main.rs"
 
 # The event loop must own the main thread, so this test brings its own `main`.
@@ -34,7 +37,7 @@ name = "lifecycle"
 harness = false
 
 [dependencies]
-spentday-core = { path = "../../core" }
+dwell-core = { path = "../../core" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "90c1ff3a3008654577a042c00ae3e205155ece86" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "90c1ff3a3008654577a042c00ae3e205155ece86" }
 jiff = "0.2"
@@ -62,6 +65,9 @@ objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "pwr_mgt", "objc2"] }
 objc2-service-management = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 lto = true

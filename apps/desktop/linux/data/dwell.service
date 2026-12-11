@@ -1,0 +1,26 @@
+[Unit]
+Description=Dwell screen time tracker
+PartOf=graphical-session.target
+After=graphical-session.target
+# Without a display Dwell cannot start, so skip it instead of failing in a loop.
+ConditionEnvironment=|WAYLAND_DISPLAY
+ConditionEnvironment=|DISPLAY
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+ExecStart=%h/.local/bin/dwell --background
+Restart=on-failure
+RestartSec=5
+# Database, tracking and Vulkan driver failures need user action before restarting.
+RestartPreventExitStatus=3 4
+# Only settings a user manager can apply without a namespace. PrivateTmp= would hide the X11
+# socket in /tmp. ProtectSystem= needs a mount namespace, and Dwell writes its database,
+# settings and caches under the home directory.
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=graphical-session.target

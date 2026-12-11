@@ -1,4 +1,4 @@
-use spentday_core::{DayDetail, DayItem, DeviceDay, ItemKind, Session};
+use dwell_core::{DayDetail, DayItem, DeviceDay, ItemKind, Session};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
@@ -233,7 +233,7 @@ pub fn union_sessions(sessions: impl IntoIterator<Item = Session>) -> Vec<Sessio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spentday_core::{DeviceInfo, Platform};
+    use dwell_core::{DeviceInfo, Platform};
     fn rects(actual: Vec<Rect>, expected: Vec<Rect>) {
         assert_eq!(actual.len(), expected.len());
         for (a, b) in actual.into_iter().zip(expected) {

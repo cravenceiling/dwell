@@ -1,9 +1,9 @@
 //! Calendar rules in an explicit time zone, including short and long DST days.
 
+use dwell_core::{DayDetail, DayQuery};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
-use spentday_core::{DayDetail, DayQuery};
 
 pub fn today(tz: &TimeZone) -> Date {
     Timestamp::now().to_zoned(tz.clone()).date()

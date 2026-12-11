@@ -61,7 +61,7 @@ impl WaylandIdle {
                 }
                 let _objects = objects;
                 while queue.blocking_dispatch(&mut state).is_ok() {}
-                eprintln!("spentday: lost the Wayland connection; time away from the keyboard counts as active");
+                eprintln!("dwell: lost the Wayland connection; time away from the keyboard counts as active");
                 *state.last_input.lock().unwrap() = None;
             })
             .map_err(|e| e.to_string())?;

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::store::Span;
 use crate::{
-    AppUsage, DeviceInfo, DeviceUsage, DomainUsage, SpentDayError, Millis, Summary, SummaryQuery,
+    AppUsage, DeviceInfo, DeviceUsage, DomainUsage, DwellError, Millis, Summary, SummaryQuery,
     apps,
 };
 
@@ -36,7 +36,7 @@ fn sorted_domains(map: HashMap<String, Millis>) -> Vec<DomainUsage> {
 const MAX_BUCKETS: i128 = 10_000;
 
 /// Number of `bucket_ms` slots in `[start_ms, end_ms)`, `0` when bucketing is off.
-fn bucket_count(query: &SummaryQuery) -> Result<usize, SpentDayError> {
+fn bucket_count(query: &SummaryQuery) -> Result<usize, DwellError> {
     let SummaryQuery {
         start_ms,
         end_ms,
@@ -49,7 +49,7 @@ fn bucket_count(query: &SummaryQuery) -> Result<usize, SpentDayError> {
     let len = end_ms as i128 - start_ms as i128;
     let count = (len + bucket_ms as i128 - 1) / bucket_ms as i128;
     if count > MAX_BUCKETS {
-        return Err(SpentDayError::InvalidArgument(format!(
+        return Err(DwellError::InvalidArgument(format!(
             "bucket_ms {bucket_ms} splits the range into {count} buckets, more than {MAX_BUCKETS}"
         )));
     }
@@ -60,7 +60,7 @@ pub fn summarize(
     query: &SummaryQuery,
     spans: &[Span],
     devices: &[DeviceInfo],
-) -> Result<Summary, SpentDayError> {
+) -> Result<Summary, DwellError> {
     let bucket_count = bucket_count(query)?;
     let SummaryQuery {
         start_ms,

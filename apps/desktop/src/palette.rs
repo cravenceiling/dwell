@@ -2,7 +2,7 @@
 
 use crate::colors::{self, Lch, Rgb, cusp, fit, lch, max_chroma};
 use crate::icons::Seeds;
-use spentday_core::{DayDetail, ItemKind};
+use dwell_core::{DayDetail, ItemKind};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

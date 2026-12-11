@@ -31,7 +31,7 @@ test("a running app shows Connected and its device name", async () => {
     requested: ["POST http://127.0.0.1:7853/v1/health"],
     state: "connected",
     title: "Connected",
-    detail: "Spent Day on thinkpad is recording which sites you use.",
+    detail: "Dwell on thinkpad is recording which sites you use.",
   });
 });
 
@@ -40,7 +40,7 @@ test("no app shows Not connected", async () => {
     requested: ["POST http://127.0.0.1:7853/v1/health"],
     state: "disconnected",
     title: "Not connected",
-    detail: "Start the Spent Day app on this computer. Sites are not recorded until it runs.",
+    detail: "Start the Dwell app on this computer. Sites are not recorded until it runs.",
   };
   assert.deepEqual(await popup(new TypeError("Failed to fetch")), notConnected);
   assert.deepEqual(await popup({ ok: false, json: async () => ({}) }), notConnected);

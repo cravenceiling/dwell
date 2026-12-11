@@ -1,4 +1,4 @@
 -keep class com.sun.jna.** { *; }
 -keep class * implements com.sun.jna.** { *; }
--keep class uniffi.spentday_core.** { *; }
+-keep class uniffi.dwell_core.** { *; }
 -dontwarn java.awt.**

@@ -31,7 +31,7 @@ pub fn open(kind: Option<Kind>, threshold: Duration) -> Box<dyn Idle> {
         Ok(source) => source,
         Err(failed) => {
             eprintln!(
-                "spentday: no idle source on this session ({}); time away from the keyboard counts as active until one answers",
+                "dwell: no idle source on this session ({}); time away from the keyboard counts as active until one answers",
                 failed.join(", ")
             );
             Box::new(Searching {
@@ -113,7 +113,7 @@ impl Idle for Searching {
         if self.found.is_none() && Instant::now() >= self.next {
             match find(self.kind, self.threshold) {
                 Ok(source) => {
-                    eprintln!("spentday: an idle source answered");
+                    eprintln!("dwell: an idle source answered");
                     self.found = Some(source);
                 }
                 Err(_) => {

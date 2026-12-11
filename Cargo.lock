@@ -477,6 +477,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "dwell-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "dwell-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dwell-core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chacha20poly1305",
+ "dwell-server",
+ "hex",
+ "hkdf",
+ "libc",
+ "rand",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tiny_http",
+ "tokio",
+ "uniffi",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "dwell-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64",
+ "clap",
+ "http-body-util",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1449,60 +1503,6 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "spentday-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "serde",
- "serde_json",
- "spentday-core",
-]
-
-[[package]]
-name = "spentday-core"
-version = "0.1.0"
-dependencies = [
- "base64",
- "chacha20poly1305",
- "hex",
- "hkdf",
- "libc",
- "rand",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "spentday-server",
- "tempfile",
- "thiserror",
- "tiny_http",
- "tokio",
- "uniffi",
- "ureq",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "spentday-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64",
- "clap",
- "http-body-util",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tower",
 ]
 
 [[package]]

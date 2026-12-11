@@ -5,7 +5,7 @@ use crate::platform::linux::desktop::Entries;
 use crate::platform::linux::idle::{self, Idle};
 use crate::platform::linux::media::{Presence, Snapshot, State};
 use crate::platform::linux::session;
-use spentday_core::{Activity, SpentDay};
+use dwell_core::{Activity, Dwell};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -33,7 +33,7 @@ pub struct Tracker {
 
 impl Tracker {
     /// The receiver gets one message once the collector has started, or the reason it did not.
-    pub fn spawn(spentday: Arc<SpentDay>) -> (Tracker, Receiver<Result<(), String>>) {
+    pub fn spawn(dwell: Arc<Dwell>) -> (Tracker, Receiver<Result<(), String>>) {
         let (events, rx) = mpsc::channel();
         let (started, started_rx) = mpsc::channel();
         session::watch(events.clone());
@@ -48,7 +48,7 @@ impl Tracker {
                     collector.as_ref().map(|(kind, _)| *kind),
                     Duration::from_millis(away_after_ms),
                 );
-                let feed = Feed::new(spentday, away_after_ms);
+                let feed = Feed::new(dwell, away_after_ms);
                 track(
                     rx,
                     feed,
@@ -70,7 +70,7 @@ impl Tracker {
         while !self.thread.is_finished() {
             if Instant::now() >= deadline {
                 eprintln!(
-                    "spentday: the tracker did not stop in time; the open span ends at its last heartbeat"
+                    "dwell: the tracker did not stop in time; the open span ends at its last heartbeat"
                 );
                 return;
             }
@@ -107,7 +107,7 @@ fn track(
         };
         let window = collector.active().unwrap_or_else(|e| {
             if last_error.as_ref() != Some(&e) {
-                eprintln!("spentday: {}: {e}", collector.name());
+                eprintln!("dwell: {}: {e}", collector.name());
                 last_error = Some(e);
             }
             None
@@ -121,7 +121,7 @@ fn track(
 /// Turns what the tracker sees on each poll into heartbeats, and into `away_since` once the
 /// user has been idle for `away_after_ms` with nothing keeping them present.
 struct Feed {
-    spentday: Arc<SpentDay>,
+    dwell: Arc<Dwell>,
     entries: Entries,
     away_after_ms: u64,
     /// The last heartbeat's time and window. `None` after a flush or while away.
@@ -132,9 +132,9 @@ struct Feed {
 }
 
 impl Feed {
-    fn new(spentday: Arc<SpentDay>, away_after_ms: u64) -> Feed {
+    fn new(dwell: Arc<Dwell>, away_after_ms: u64) -> Feed {
         Feed {
-            spentday,
+            dwell,
             entries: Entries::new(),
             away_after_ms,
             last: None,
@@ -165,7 +165,7 @@ impl Feed {
             if !self.away {
                 // The user left at their last input, or when a video they watched ended.
                 let left = (now - idle_ms as i64).max(self.present_at.unwrap_or(i64::MIN));
-                log(self.spentday.away_since(left, now));
+                log(self.dwell.away_since(left, now));
                 self.away = true;
                 self.last = None;
             }
@@ -184,14 +184,14 @@ impl Feed {
             app_id: w.app_id,
             web: None,
         });
-        log(self.spentday.heartbeat(now, activity));
+        log(self.dwell.heartbeat(now, activity));
         self.last = Some((now, window));
     }
 
     /// Closes the open span, for sleep, lock and quit.
     fn pause(&mut self, now: i64) {
         if self.last.take().is_some() {
-            log(self.spentday.flush(now));
+            log(self.dwell.flush(now));
         }
     }
 }
@@ -208,9 +208,9 @@ impl Paused {
     }
 }
 
-/// `SPENTDAY_AWAY_AFTER_SECS` shortens the idle threshold, so checks need not wait 3 minutes.
+/// `DWELL_AWAY_AFTER_SECS` shortens the idle threshold, so checks need not wait 3 minutes.
 fn away_after_ms() -> u64 {
-    std::env::var("SPENTDAY_AWAY_AFTER_SECS")
+    std::env::var("DWELL_AWAY_AFTER_SECS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .map_or(AWAY_AFTER_MS, |s| s * 1000)
@@ -224,27 +224,25 @@ fn open_collector() -> Result<Option<Opened>, String> {
     let Some(kind) = Kind::detect() else {
         // Sites from the extension only count while a browser window is known to be focused.
         eprintln!(
-            "spentday: no supported display server, so nothing is recorded, sites included. Set SPENTDAY_COLLECTOR to x11, sway, hyprland, gnome or kde if detection is wrong."
+            "dwell: no supported display server, so nothing is recorded, sites included. Set DWELL_COLLECTOR to x11, sway, hyprland, gnome or kde if detection is wrong."
         );
         return Ok(None);
     };
     match kind.open() {
         Ok(collector) => {
-            eprintln!("spentday: tracking with the {} collector", collector.name());
+            eprintln!("dwell: tracking with the {} collector", collector.name());
             Ok(Some((kind, collector)))
         }
         Err(e) => {
-            eprintln!(
-                "spentday: the {kind:?} collector failed to start, so nothing is recorded: {e}"
-            );
+            eprintln!("dwell: the {kind:?} collector failed to start, so nothing is recorded: {e}");
             Err(e)
         }
     }
 }
 
-fn log(result: Result<(), spentday_core::SpentDayError>) {
+fn log(result: Result<(), dwell_core::DwellError>) {
     if let Err(e) = result {
-        eprintln!("spentday: {e}");
+        eprintln!("dwell: {e}");
     }
 }
 
@@ -258,20 +256,20 @@ pub fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use crate::platform::linux::media::{self, Media};
-    use spentday_core::Platform;
+    use dwell_core::Platform;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     const T0: i64 = 1_700_000_000_000;
 
-    fn feed() -> (tempfile::TempDir, Arc<SpentDay>, Feed) {
+    fn feed() -> (tempfile::TempDir, Arc<Dwell>, Feed) {
         let dir = tempfile::tempdir().unwrap();
-        let spentday = SpentDay::open(
+        let dwell = Dwell::open(
             dir.path().join("m.db").display().to_string(),
             "box".into(),
             Platform::Linux,
         )
         .unwrap();
-        (dir, spentday.clone(), Feed::new(spentday, AWAY_AFTER_MS))
+        (dir, dwell.clone(), Feed::new(dwell, AWAY_AFTER_MS))
     }
 
     /// The snapshot the presence thread would have published by second `s`, checking every 5 s
@@ -291,8 +289,8 @@ mod tests {
     }
 
     /// `(start s, end s, app id)` relative to `T0`, oldest first.
-    fn spans(spentday: &SpentDay) -> Vec<(i64, i64, String)> {
-        let mut spans: Vec<_> = spentday
+    fn spans(dwell: &Dwell) -> Vec<(i64, i64, String)> {
+        let mut spans: Vec<_> = dwell
             .recent_spans(100)
             .unwrap()
             .into_iter()
@@ -305,7 +303,7 @@ mod tests {
 
     #[test]
     fn idle_past_the_threshold_ends_the_span_at_the_last_input() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         for s in 0..=300 {
             let idle_ms = if s <= 60 { 0 } else { (s - 60) as u64 * 1000 };
             feed.poll(
@@ -315,12 +313,12 @@ mod tests {
                 sampled(s, |_| State::Absent),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 60, "editor".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 60, "editor".into())]);
     }
 
     #[test]
     fn input_after_being_away_starts_a_new_span() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         for s in 0..=250 {
             feed.poll(
                 T0 + s * 1000,
@@ -337,12 +335,12 @@ mod tests {
                 sampled(s, |_| State::Absent),
             );
         }
-        assert_eq!(spans(&spentday), vec![(400, 420, "editor".into())]);
+        assert_eq!(spans(&dwell), vec![(400, 420, "editor".into())]);
     }
 
     #[test]
     fn media_in_the_focused_app_keeps_an_idle_user_present_until_it_stops() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         let playing = |at| {
             if at <= 500 {
                 State::Present
@@ -358,12 +356,12 @@ mod tests {
                 sampled(s, playing),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 500, "totem".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 500, "totem".into())]);
     }
 
     #[test]
     fn a_video_that_ends_before_the_threshold_keeps_its_time() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         let playing = |at| {
             if at <= 120 {
                 State::Present
@@ -379,12 +377,12 @@ mod tests {
                 sampled(s, playing),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 120, "totem".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 120, "totem".into())]);
     }
 
     #[test]
     fn a_failed_media_check_keeps_what_the_last_check_found() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         let failed_once = |at| {
             if at == 305 {
                 State::Unknown
@@ -400,12 +398,12 @@ mod tests {
                 sampled(s, failed_once),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 600, "totem".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 600, "totem".into())]);
     }
 
     #[test]
     fn one_check_that_finds_nothing_between_ones_that_find_media_loses_no_time() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         let between_tracks = |at| {
             if at == 305 {
                 State::Absent
@@ -421,12 +419,12 @@ mod tests {
                 sampled(s, between_tracks),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 400, "totem".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 400, "totem".into())]);
     }
 
     #[test]
     fn checks_that_cannot_tell_keep_the_user_present_for_30_s_after_the_last_that_found_media() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         let then_unknown = |at| {
             if at <= 300 {
                 State::Present
@@ -442,12 +440,12 @@ mod tests {
                 sampled(s, then_unknown),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 300, "totem".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 300, "totem".into())]);
     }
 
     #[test]
     fn a_stalled_presence_thread_keeps_the_user_present_for_30_s_after_its_last_check() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         for s in 0..=600 {
             feed.poll(
                 T0 + s * 1000,
@@ -456,12 +454,12 @@ mod tests {
                 sampled(s.min(300), |_| State::Present),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 300, "totem".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 300, "totem".into())]);
     }
 
     #[test]
     fn media_that_plays_again_brings_an_away_user_back() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         let playing = |at| {
             if (300..400).contains(&at) {
                 State::Absent
@@ -478,14 +476,14 @@ mod tests {
             );
         }
         assert_eq!(
-            spans(&spentday),
+            spans(&dwell),
             vec![(0, 295, "totem".into()), (400, 600, "totem".into())]
         );
     }
 
     #[test]
     fn without_an_idle_source_the_user_stays_present() {
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         for s in 0..=400 {
             feed.poll(
                 T0 + s * 1000,
@@ -494,10 +492,10 @@ mod tests {
                 sampled(s, |_| State::Absent),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 400, "editor".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 400, "editor".into())]);
     }
 
-    /// Reports another app on every poll, `spentdayslow` and `spentdayslow-b` in turn, so every
+    /// Reports another app on every poll, `dwellslow` and `dwellslow-b` in turn, so every
     /// poll heartbeats and opens a span that starts at that heartbeat.
     struct EveryPollNew(u32);
 
@@ -509,9 +507,9 @@ mod tests {
         fn active(&mut self) -> Result<Option<Window>, String> {
             self.0 += 1;
             let app_id = if self.0.is_multiple_of(2) {
-                "spentdayslow"
+                "dwellslow"
             } else {
-                "spentdayslow-b"
+                "dwellslow-b"
             };
             Ok(Some(Window {
                 app_id: app_id.into(),
@@ -535,7 +533,7 @@ mod tests {
         #[zbus(property)]
         fn desktop_entry(&self) -> String {
             thread::sleep(crate::platform::linux::dbus::TIMEOUT * 2);
-            "spentdayslow".into()
+            "dwellslow".into()
         }
     }
 
@@ -557,7 +555,7 @@ mod tests {
             .map(|i| {
                 zbus::blocking::connection::Builder::session()
                     .unwrap()
-                    .name(format!("org.mpris.MediaPlayer2.spentdayslow.instance{i}"))
+                    .name(format!("org.mpris.MediaPlayer2.dwellslow.instance{i}"))
                     .unwrap()
                     .serve_at("/org/mpris/MediaPlayer2", SlowPlayer)
                     .unwrap()
@@ -567,7 +565,7 @@ mod tests {
                     .unwrap()
             })
             .collect();
-        let (_dir, spentday, feed) = feed();
+        let (_dir, dwell, feed) = feed();
         let (events, rx) = mpsc::channel();
         let tracking = thread::spawn(move || {
             track(
@@ -582,7 +580,7 @@ mod tests {
         events.send(Event::Quit).unwrap();
         tracking.join().unwrap();
 
-        let mut heartbeats: Vec<i64> = spentday
+        let mut heartbeats: Vec<i64> = dwell
             .recent_spans(100)
             .unwrap()
             .into_iter()
@@ -636,7 +634,7 @@ mod tests {
         ];
         assert_eq!(states, [State::Present, State::Unknown]);
 
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         for s in 0..=320 {
             let state = |at| if at < 305 { states[0] } else { states[1] };
             feed.poll(
@@ -646,7 +644,7 @@ mod tests {
                 sampled(s, state),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 320, "editor".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 320, "editor".into())]);
     }
 
     /// A video player whose video plays while the flag is set.
@@ -671,14 +669,14 @@ mod tests {
         let builder = || zbus::blocking::connection::Builder::session().unwrap();
         let playing = Arc::new(AtomicBool::new(true));
         let _video = builder()
-            .name("org.mpris.MediaPlayer2.spentdayvideo")
+            .name("org.mpris.MediaPlayer2.dwellvideo")
             .unwrap()
             .serve_at("/org/mpris/MediaPlayer2", Video(playing.clone()))
             .unwrap()
             .build()
             .unwrap();
         let _music = builder()
-            .name("org.mpris.MediaPlayer2.spentdaymusic")
+            .name("org.mpris.MediaPlayer2.dwellmusic")
             .unwrap()
             .serve_at("/org/mpris/MediaPlayer2", SlowPlayer)
             .unwrap()
@@ -687,7 +685,7 @@ mod tests {
             .build()
             .unwrap();
         let video = media::App {
-            app_id: "spentdayvideo",
+            app_id: "dwellvideo",
             desktop_id: None,
         };
         let mut media = Media::new();
@@ -696,17 +694,17 @@ mod tests {
         states.push(media.sweep(Some(&video), Duration::from_secs(2)));
         assert_eq!(states, [State::Present, State::Unknown]);
 
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         for s in 0..=600 {
             let state = |at| if at <= 300 { states[0] } else { states[1] };
             feed.poll(
                 T0 + s * 1000,
-                window("spentdayvideo"),
+                window("dwellvideo"),
                 Some(s as u64 * 1000),
                 sampled(s, state),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 300, "spentdayvideo".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 300, "dwellvideo".into())]);
     }
 
     /// A player whose bus name does not name its app, as Chrome's `chromium` player does. Its
@@ -728,7 +726,7 @@ mod tests {
             {
                 thread::sleep(crate::platform::linux::dbus::TIMEOUT * 2);
             }
-            "spentday-chrome".into()
+            "dwell-chrome".into()
         }
     }
 
@@ -748,7 +746,7 @@ mod tests {
         let player = |answers| {
             zbus::blocking::connection::Builder::session()
                 .unwrap()
-                .name("org.mpris.MediaPlayer2.spentdaychromium.instance7")
+                .name("org.mpris.MediaPlayer2.dwellchromium.instance7")
                 .unwrap()
                 .serve_at(
                     "/org/mpris/MediaPlayer2",
@@ -763,7 +761,7 @@ mod tests {
                 .unwrap()
         };
         let chrome = media::App {
-            app_id: "spentday-chrome",
+            app_id: "dwell-chrome",
             desktop_id: None,
         };
         let mut media = Media::new();
@@ -778,16 +776,16 @@ mod tests {
         states.push(media.sweep(Some(&chrome), Duration::from_secs(2)));
         assert_eq!(states, [State::Present, State::Present, State::Unknown]);
 
-        let (_dir, spentday, mut feed) = feed();
+        let (_dir, dwell, mut feed) = feed();
         for s in 0..=320 {
             let state = |at| if at < 305 { State::Present } else { states[2] };
             feed.poll(
                 T0 + s * 1000,
-                window("spentday-chrome"),
+                window("dwell-chrome"),
                 Some(s as u64 * 1000),
                 sampled(s, state),
             );
         }
-        assert_eq!(spans(&spentday), vec![(0, 320, "spentday-chrome".into())]);
+        assert_eq!(spans(&dwell), vec![(0, 320, "dwell-chrome".into())]);
     }
 }

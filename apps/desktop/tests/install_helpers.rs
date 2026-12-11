@@ -16,7 +16,7 @@ fn installs_helpers_with_temporary_home_and_xdg_directories() {
         (
             "kpackagetool6",
             r#"printf '%s\n' "$2" >> "$HOME/calls"
-dest="$XDG_DATA_HOME/kwin/scripts/spentday-focus"
+dest="$XDG_DATA_HOME/kwin/scripts/dwell-focus"
 if [ "$2" = --install ] && [ -d "$dest" ]; then exit 1; fi
 mkdir -p "$dest"
 cp -R "$3/metadata.json" "$3/contents" "$dest/""#,
@@ -35,7 +35,7 @@ exit 1"#,
 
     for xdg in [None, Some(temp.path().join("data"))] {
         let data = xdg.clone().unwrap_or_else(|| home.join(".local/share"));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_spentday"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dwell"));
         command
             .arg("--install-helpers")
             .env("HOME", &home)
@@ -52,7 +52,7 @@ exit 1"#,
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "Log out and back in, then run: gnome-extensions enable spentday@spent.day\n"
+            "Log out and back in, then run: gnome-extensions enable dwell@cravenceiling.dev\n"
         );
         for (name, expected) in [
             (
@@ -66,7 +66,7 @@ exit 1"#,
         ] {
             assert_eq!(
                 std::fs::read_to_string(
-                    data.join("gnome-shell/extensions/spentday@spent.day")
+                    data.join("gnome-shell/extensions/dwell@cravenceiling.dev")
                         .join(name)
                 )
                 .unwrap(),
@@ -77,7 +77,7 @@ exit 1"#,
 
     let data = temp.path().join("kde-data");
     for _ in 0..2 {
-        let output = Command::new(env!("CARGO_BIN_EXE_spentday"))
+        let output = Command::new(env!("CARGO_BIN_EXE_dwell"))
             .arg("--install-helpers")
             .env("HOME", &home)
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
@@ -104,17 +104,15 @@ exit 1"#,
         ),
     ] {
         assert_eq!(
-            std::fs::read_to_string(data.join("kwin/scripts/spentday-focus").join(name)).unwrap(),
+            std::fs::read_to_string(data.join("kwin/scripts/dwell-focus").join(name)).unwrap(),
             expected
         );
     }
     let calls = std::fs::read_to_string(home.join("calls")).unwrap();
     assert!(calls.contains("--upgrade\n"));
-    assert!(calls.contains("--file kwinrc --group Plugins --key spentday-focusEnabled true\n"));
+    assert!(calls.contains("--file kwinrc --group Plugins --key dwell-focusEnabled true\n"));
     assert!(
-        calls.contains(
-            "org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript spentday-focus\n"
-        )
+        calls.contains("org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript dwell-focus\n")
     );
     assert!(calls.contains("org.kde.KWin /Scripting org.kde.kwin.Scripting.start\n"));
 }
@@ -138,7 +136,7 @@ fn rejects_missing_tools_and_old_gnome_before_writing_helpers() {
                 std::fs::write(&path, "#!/bin/sh\necho GNOME Shell 45.0\n").unwrap();
                 std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            let output = Command::new(env!("CARGO_BIN_EXE_spentday"))
+            let output = Command::new(env!("CARGO_BIN_EXE_dwell"))
                 .arg("--install-helpers")
                 .env("PATH", &bin)
                 .env("HOME", temp.path())
@@ -161,7 +159,7 @@ fn rejects_missing_tools_and_old_gnome_before_writing_helpers() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let data = temp.path().join("data");
-    let output = Command::new(env!("CARGO_BIN_EXE_spentday"))
+    let output = Command::new(env!("CARGO_BIN_EXE_dwell"))
         .arg("--install-helpers")
         .env("PATH", temp.path())
         .env("XDG_DATA_HOME", &data)

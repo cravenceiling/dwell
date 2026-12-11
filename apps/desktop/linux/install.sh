@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Spent Day and installs it for the current user under ~/.local. Safe to run again.
+# Builds Dwell and installs it for the current user under ~/.local. Safe to run again.
 #
 #   ./install.sh              autostart entry (~/.config/autostart), the default
 #   ./install.sh --systemd    systemd --user service instead
@@ -19,7 +19,7 @@ case "$target" in
   *) target="$(pwd)/../$target" ;;
 esac
 export CARGO_TARGET_DIR="$target"
-bin="$prefix/bin/spentday"
+bin="$prefix/bin/dwell"
 # This script runs from apps/desktop/linux, so a relative PREFIX would install into the checkout.
 case "$prefix" in
   /*) ;;
@@ -40,9 +40,9 @@ esac
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# Copies desktop entry $1 to $2 with spentday in its Exec key replaced by the installed binary.
+# Copies desktop entry $1 to $2 with dwell in its Exec key replaced by the installed binary.
 install_desktop() {
-  EXEC="\"$bin\"" awk 'sub(/^Exec=spentday/, "") { print "Exec=" ENVIRON["EXEC"] $0; next } 1' "$1" > "$tmp/entry"
+  EXEC="\"$bin\"" awk 'sub(/^Exec=dwell/, "") { print "Exec=" ENVIRON["EXEC"] $0; next } 1' "$1" > "$tmp/entry"
   install -Dm644 "$tmp/entry" "$2"
 }
 
@@ -55,7 +55,7 @@ import_line() {
   esac
 }
 
-# spentday.service sees the user manager's environment, not this shell's. GNOME and KDE import
+# dwell.service sees the user manager's environment, not this shell's. GNOME and KDE import
 # their variables, Sway, Hyprland and most other compositors only do when configured to.
 check_service_environment() {
   manager_env="$(systemctl --user show-environment 2>/dev/null || true)"
@@ -67,39 +67,51 @@ check_service_environment() {
     fi
   done
   if [ -n "$missing" ]; then
-    echo "Warning: the systemd user manager does not have $missing, so spentday.service cannot see this session." >&2
+    echo "Warning: the systemd user manager does not have $missing, so dwell.service cannot see this session." >&2
     echo "To fix it, $(import_line "$missing"), then log in again." >&2
   fi
   if ! systemctl --user is-active -q graphical-session.target; then
-    echo "Warning: graphical-session.target is not active, so spentday.service will not start at login." >&2
+    echo "Warning: graphical-session.target is not active, so dwell.service will not start at login." >&2
     echo "Start it from your compositor, or use the autostart line in the README instead." >&2
   fi
 }
 
+remove_old_install() {
+    if [ -e "$1/bin/spentday" ] || [ -L "$1/bin/spentday" ]; then
+        rm -rf "$3/gnome-shell/extensions/spentday@spent.day"
+        rm -rf "$3/kwin/scripts/spentday-focus"
+        rm -f "$1/bin/spentday" "$2/applications/day.spent.SpentDay.desktop"
+        if [ -d "$2/icons/hicolor" ]; then
+            find "$2/icons/hicolor" \( -type f -o -type l \) \( -name 'day.spent.SpentDay*' -o -name 'spentday-symbolic*' \) -exec rm -f {} +
+        fi
+    fi
+}
+
 (cd .. && cargo build --release --locked)
-install -Dm755 "$target/release/spentday" "$bin"
-install_desktop data/day.spent.SpentDay.desktop "$prefix/share/applications/day.spent.SpentDay.desktop"
-install -Dm644 data/icons/day.spent.SpentDay.svg "$prefix/share/icons/hicolor/scalable/apps/day.spent.SpentDay.svg"
+install -Dm755 "$target/release/dwell" "$bin"
+install_desktop data/dev.cravenceiling.Dwell.desktop "$prefix/share/applications/dev.cravenceiling.Dwell.desktop"
+install -Dm644 data/icons/dev.cravenceiling.Dwell.svg "$prefix/share/icons/hicolor/scalable/apps/dev.cravenceiling.Dwell.svg"
+remove_old_install "$prefix" "$prefix/share" "$data"
 gtk-update-icon-cache -q -t "$prefix/share/icons/hicolor" 2>/dev/null || true
 
 case "$mode" in
   --autostart)
-    install_desktop data/day.spent.SpentDay-autostart.desktop "$config/autostart/day.spent.SpentDay.desktop"
+    install_desktop data/dev.cravenceiling.Dwell-autostart.desktop "$config/autostart/dev.cravenceiling.Dwell.desktop"
     case "${XDG_CURRENT_DESKTOP:-}" in
       *sway*) printf '%s\n' "Sway does not run autostart entries. Add to your Sway config:  exec '$bin' --background" ;;
       *Hyprland*) printf '%s\n' "Hyprland does not run autostart entries. Add to hyprland.conf:  exec-once = '$bin' --background" ;;
-      *) echo "Spent Day starts in the background at login. Run 'spentday --background' to start it now." ;;
+      *) echo "Dwell starts in the background at login. Run 'dwell --background' to start it now." ;;
     esac
     ;;
   --systemd)
     EXEC="\"$bin\"" awk '/^ExecStart=/ { print "ExecStart=" ENVIRON["EXEC"] " --background"; next } 1' \
-      data/spentday.service > "$tmp/spentday.service"
-    install -Dm644 "$tmp/spentday.service" "$config/systemd/user/spentday.service"
+      data/dwell.service > "$tmp/dwell.service"
+    install -Dm644 "$tmp/dwell.service" "$config/systemd/user/dwell.service"
     systemctl --user daemon-reload
-    systemctl --user enable spentday.service
+    systemctl --user enable dwell.service
     # Restart rather than start, so a rerun runs the binary just installed.
-    systemctl --user restart spentday.service
-    echo "Spent Day runs as the systemd user service spentday.service."
+    systemctl --user restart dwell.service
+    echo "Dwell runs as the systemd user service dwell.service."
     check_service_environment
     ;;
   --no-start) ;;
@@ -108,18 +120,18 @@ esac
 
 case "${XDG_CURRENT_DESKTOP:-}" in
   *GNOME*)
-    dest="$data/gnome-shell/extensions/spentday@spent.day"
+    dest="$data/gnome-shell/extensions/dwell@cravenceiling.dev"
     install -Dm644 gnome-extension/metadata.json "$dest/metadata.json"
     install -Dm644 gnome-extension/extension.js "$dest/extension.js"
-    gnome-extensions enable spentday@spent.day 2>/dev/null \
-      || echo "Log out and back in, then run: gnome-extensions enable spentday@spent.day"
+    gnome-extensions enable dwell@cravenceiling.dev 2>/dev/null \
+      || echo "Log out and back in, then run: gnome-extensions enable dwell@cravenceiling.dev"
     ;;
   *KDE*)
     kpackagetool6 --type=KWin/Script --install kwin-script 2>/dev/null \
       || kpackagetool6 --type=KWin/Script --upgrade kwin-script
-    kwriteconfig6 --file kwinrc --group Plugins --key spentday-focusEnabled true
+    kwriteconfig6 --file kwinrc --group Plugins --key dwell-focusEnabled true
     # start() loads every enabled script that is not loaded yet, so an upgrade unloads first.
-    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript spentday-focus >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript dwell-focus >/dev/null 2>&1 || true
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.start 2>/dev/null \
       || echo "Log out and back in to start the KWin script."
     ;;

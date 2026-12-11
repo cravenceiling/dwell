@@ -15,17 +15,17 @@ pub fn check() -> Result<(), ExitCode> {
     }
     let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let message = format!(
-        "Spent Day cannot render because no Vulkan GPU adapter is available.\n{}",
+        "Dwell cannot render because no Vulkan GPU adapter is available.\n{}",
         driver_help(&release)
     );
-    notify("Spent Day cannot open the dashboard", &message);
+    notify("Dwell cannot open the dashboard", &message);
     Err(ExitCode::from(4))
 }
 
 pub fn notify(title: &str, body: &str) {
-    eprintln!("spentday: {title}\n{body}");
+    eprintln!("dwell: {title}\n{body}");
     let Ok(mut child) = Command::new("notify-send")
-        .args(["--app-name=Spent Day", "--urgency=critical", title, body])
+        .args(["--app-name=Dwell", "--urgency=critical", title, body])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -56,7 +56,7 @@ fn driver_help(release: &str) -> &'static str {
     } else if families.contains(&"fedora") {
         "Install a Vulkan driver: sudo dnf install mesa-vulkan-drivers"
     } else {
-        "Install your GPU's Vulkan driver, then open Spent Day again."
+        "Install your GPU's Vulkan driver, then open Dwell again."
     }
 }
 

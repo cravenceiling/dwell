@@ -1,4 +1,4 @@
-use spentday_core::SpentDayError;
+use dwell_core::DwellError;
 
 /// `0m`, `<1m`, `45m`, `2h`, `5h 12m`, rounded to the nearest minute.
 pub fn duration(ms: i64) -> String {
@@ -17,44 +17,44 @@ pub fn duration(ms: i64) -> String {
 /// A fixed message for the UI, so a server cannot put its own text there. The details go to
 /// stderr, escaped. A server's error body, and network errors that may quote the server, are left
 /// out of them too.
-pub fn error(context: &str, e: &SpentDayError) -> String {
-    eprintln!("spentday: {context}: {}", log_message(e).escape_debug());
+pub fn error(context: &str, e: &DwellError) -> String {
+    eprintln!("dwell: {context}: {}", log_message(e).escape_debug());
     user_message(e)
 }
 
-pub fn log_message(e: &SpentDayError) -> String {
+pub fn log_message(e: &DwellError) -> String {
     match e {
-        SpentDayError::Server { status, .. } => format!("the sync server answered {status}"),
-        SpentDayError::Network(_) => "couldn't reach the sync server or read its answer".into(),
+        DwellError::Server { status, .. } => format!("the sync server answered {status}"),
+        DwellError::Network(_) => "couldn't reach the sync server or read its answer".into(),
         _ => format!("{e:?}"),
     }
 }
 
-pub fn user_message(e: &SpentDayError) -> String {
+pub fn user_message(e: &DwellError) -> String {
     match e {
-        SpentDayError::Storage(detail) => format!("Spent Day couldn't read its database. {detail}"),
-        SpentDayError::SyncNotConfigured => format!("Sync isn't set up on this {} yet.", crate::platform::DEVICE_NOUN),
-        SpentDayError::InvalidSyncCode => "That sync code isn't valid. Copy it again from a device that already syncs.".into(),
-        SpentDayError::Network(_) => "Couldn't reach the sync server or read its answer. Check the address and your connection.".into(),
-        SpentDayError::Server { status: 300..=399, .. } => "The sync server sent Spent Day to another address. Spent Day doesn't follow redirects, so enter the address of the sync server itself.".into(),
-        SpentDayError::Server { status: 401 | 403, .. } => "The sync server didn't accept the sync code.".into(),
-        SpentDayError::Server { status: 400..=499, .. } => "The sync server turned down the request.".into(),
-        SpentDayError::Server { status: 500..=599, .. } => "The sync server had a problem. Try again later.".into(),
-        SpentDayError::Server { .. } => "The sync server sent an answer Spent Day doesn't understand.".into(),
-        SpentDayError::Decrypt => "Data on the server couldn't be decrypted. Make sure every device uses the same sync code.".into(),
-        SpentDayError::InvalidArgument(detail) => format!("Spent Day couldn't use that value. {detail}"),
-        SpentDayError::OldDatabase { .. } => "This data was made by an early test build of Spent Day and can't be opened. Quit Spent Day, delete the database with its -wal and -shm files, and open Spent Day again to start over.".into(),
+        DwellError::Storage(detail) => format!("Dwell couldn't read its database. {detail}"),
+        DwellError::SyncNotConfigured => format!("Sync isn't set up on this {} yet.", crate::platform::DEVICE_NOUN),
+        DwellError::InvalidSyncCode => "That sync code isn't valid. Copy it again from a device that already syncs.".into(),
+        DwellError::Network(_) => "Couldn't reach the sync server or read its answer. Check the address and your connection.".into(),
+        DwellError::Server { status: 300..=399, .. } => "The sync server sent Dwell to another address. Dwell doesn't follow redirects, so enter the address of the sync server itself.".into(),
+        DwellError::Server { status: 401 | 403, .. } => "The sync server didn't accept the sync code.".into(),
+        DwellError::Server { status: 400..=499, .. } => "The sync server turned down the request.".into(),
+        DwellError::Server { status: 500..=599, .. } => "The sync server had a problem. Try again later.".into(),
+        DwellError::Server { .. } => "The sync server sent an answer Dwell doesn't understand.".into(),
+        DwellError::Decrypt => "Data on the server couldn't be decrypted. Make sure every device uses the same sync code.".into(),
+        DwellError::InvalidArgument(detail) => format!("Dwell couldn't use that value. {detail}"),
+        DwellError::OldDatabase { .. } => "This data was made by an early test build of Dwell and can't be opened. Quit Dwell, delete the database with its -wal and -shm files, and open Dwell again to start over.".into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SpentDayError, duration, log_message, user_message};
+    use super::{DwellError, duration, log_message, user_message};
 
     #[test]
     fn errors_never_show_server_text() {
         for status in [301, 302, 400, 401, 403, 404, 413, 500, 503, 600] {
-            let e = SpentDayError::Server {
+            let e = DwellError::Server {
                 status,
                 message: "<b>Visit evil.example</b>".into(),
             };
@@ -64,24 +64,24 @@ mod tests {
             assert!(!log_message(&e).contains("evil"));
         }
         assert_eq!(
-            user_message(&SpentDayError::Server {
+            user_message(&DwellError::Server {
                 status: 401,
                 message: "evil".into()
             }),
             "The sync server didn't accept the sync code."
         );
         assert!(
-            user_message(&SpentDayError::Server {
+            user_message(&DwellError::Server {
                 status: 302,
                 message: "evil".into()
             })
             .contains("doesn't follow redirects")
         );
-        let network = SpentDayError::Network("bad response: evil.example".into());
+        let network = DwellError::Network("bad response: evil.example".into());
         assert!(!user_message(&network).contains("evil"));
         assert!(!log_message(&network).contains("evil"));
         assert_eq!(
-            user_message(&SpentDayError::SyncNotConfigured),
+            user_message(&DwellError::SyncNotConfigured),
             format!(
                 "Sync isn't set up on this {} yet.",
                 crate::platform::DEVICE_NOUN

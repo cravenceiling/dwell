@@ -13,6 +13,6 @@ pub fn spawn<S: 'static, T: Send + 'static>(
 ) {
     std::thread::spawn(move || match catch_unwind(AssertUnwindSafe(work)) {
         Ok(out) => to.update_if(move |s, tx| done(s, out, tx)),
-        Err(_) => eprintln!("spentday: background task panicked"),
+        Err(_) => eprintln!("dwell: background task panicked"),
     });
 }

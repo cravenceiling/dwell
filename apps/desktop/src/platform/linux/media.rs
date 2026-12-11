@@ -136,7 +136,7 @@ impl Media {
         let session = dbus::session().ok();
         let owner_changes = session.as_ref().and_then(|conn| {
             watch_owners(conn)
-                .map_err(|e| eprintln!("spentday: not watching MPRIS players come and go: {e}"))
+                .map_err(|e| eprintln!("dwell: not watching MPRIS players come and go: {e}"))
                 .ok()
         });
         Media {
@@ -402,7 +402,7 @@ mod tests {
     impl Root {
         #[zbus(property)]
         fn desktop_entry(&self) -> String {
-            "spentdaytest".into()
+            "dwelltest".into()
         }
     }
 
@@ -443,7 +443,7 @@ mod tests {
         let mut media = Media::new();
         let builder = || zbus::blocking::connection::Builder::session().unwrap();
         let _player = builder()
-            .name("org.mpris.MediaPlayer2.spentdaytest.instance42")
+            .name("org.mpris.MediaPlayer2.dwelltest.instance42")
             .unwrap()
             .serve_at("/org/mpris/MediaPlayer2", Root)
             .unwrap()
@@ -452,7 +452,7 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(
-            media.sweep(Some(&app("spentdaytest", None)), BUDGET),
+            media.sweep(Some(&app("dwelltest", None)), BUDGET),
             State::Present
         );
         assert_eq!(
@@ -462,18 +462,18 @@ mod tests {
         assert_eq!(media.sweep(None, BUDGET), State::Absent);
 
         let _slow = builder()
-            .name("org.mpris.MediaPlayer2.spentdaytestslow")
+            .name("org.mpris.MediaPlayer2.dwelltestslow")
             .unwrap()
             .serve_at("/org/mpris/MediaPlayer2", SlowPlayer)
             .unwrap()
             .build()
             .unwrap();
         assert_eq!(
-            media.sweep(Some(&app("spentdaytestslow", None)), BUDGET),
+            media.sweep(Some(&app("dwelltestslow", None)), BUDGET),
             State::Unknown
         );
         assert_eq!(
-            media.sweep(Some(&app("spentdaytest", None)), BUDGET),
+            media.sweep(Some(&app("dwelltest", None)), BUDGET),
             State::Present
         );
 

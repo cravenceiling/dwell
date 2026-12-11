@@ -1,26 +1,31 @@
 use std::path::{Path, PathBuf};
 
 pub fn db_path() -> Result<String, String> {
-    if let Some(path) = std::env::var_os("SPENTDAY_DB") {
+    if let Some(path) = std::env::var_os("DWELL_DB") {
         return utf8(Path::new(&path)).map_err(|e| e.to_string());
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
+    let data = data_dir()?;
+    let dir = data.join("dwell");
+    super::super::migration::database(&data.join("spentday"), &dir, super::instance::stop_legacy)?;
+    private_dir(&dir)
+        .map_err(|e| format!("couldn't make its folder {} private: {e}", dir.display()))?;
+    utf8(&dir.join("dwell.db")).map_err(|e| e.to_string())
+}
+
+pub(crate) fn data_dir() -> Result<PathBuf, String> {
+    std::env::var_os("XDG_DATA_HOME")
         .filter(|path| !path.is_empty() && Path::new(path).is_absolute())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .ok_or("Cannot find the data folder. Set XDG_DATA_HOME or SPENTDAY_DB.")?;
-    let dir = data.join("spentday");
-    private_dir(&dir)
-        .map_err(|e| format!("couldn't make its folder {} private: {e}", dir.display()))?;
-    utf8(&dir.join("spentday.db")).map_err(|e| e.to_string())
+        .ok_or_else(|| "Cannot find the data folder. Set XDG_DATA_HOME or DWELL_DB.".into())
 }
 
 /// The core takes the database path as a string. A lossy conversion could name another file,
 /// so a path that is not UTF-8 is refused.
-pub fn utf8(path: &Path) -> Result<String, spentday_core::SpentDayError> {
+pub fn utf8(path: &Path) -> Result<String, dwell_core::DwellError> {
     path.to_str().map(str::to_owned).ok_or_else(|| {
-        spentday_core::SpentDayError::InvalidArgument(
-            "The database path is not valid UTF-8. Set SPENTDAY_DB or XDG_DATA_HOME to a path that is.".into(),
+        dwell_core::DwellError::InvalidArgument(
+            "The database path is not valid UTF-8. Set DWELL_DB or XDG_DATA_HOME to a path that is.".into(),
         )
     })
 }
@@ -58,7 +63,7 @@ mod tests {
     #[test]
     fn data_dir_is_private_when_new_and_when_it_was_not() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("share/spentday");
+        let dir = root.path().join("share/dwell");
         private_dir(&dir).unwrap();
         assert_eq!((mode(&dir), mode(dir.parent().unwrap())), (0o700, 0o700));
 

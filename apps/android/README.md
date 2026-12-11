@@ -1,13 +1,15 @@
-# Spent Day for Android
+# Dwell for Android
 
 A Jetpack Compose app on top of the Rust core. It runs on Android 8 or later.
 
+The Dwell APK installs next to Spent Day, so sync your data to Dwell before uninstalling the old app.
+
 ## Release download
 
-Download `SpentDay-<version>.apk` from [Releases](https://github.com/cravenceiling/spent-day/releases). Open it on your phone and allow installing apps from your browser when prompted. Or install it with adb:
+Download `Dwell-<version>.apk` from [Releases](https://github.com/cravenceiling/dwell/releases). Open it on your phone and allow installing apps from your browser when prompted. Or install it with adb:
 
 ```sh
-adb install -r SpentDay-<version>.apk
+adb install -r Dwell-<version>.apk
 ```
 
 ## Build
@@ -27,20 +29,20 @@ rustup target add aarch64-linux-android x86_64-linux-android
 Release builds need a signing key. Create one once and keep it outside the repo:
 
 ```sh
-keytool -genkeypair -keystore ~/.android/spentday-release.jks -alias spentday \
-  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Spent Day"
+keytool -genkeypair -keystore ~/.android/dwell-release.jks -alias spentday \
+  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Dwell"
 ```
 
 It asks for a password.
 
-Then add these lines to `~/.gradle/gradle.properties` in your home folder, with your own password. The keystore path must be absolute, because Gradle doesn't expand `~`. It is `/Users/you/.android/spentday-release.jks` on macOS and `/home/you/.android/spentday-release.jks` on Linux:
+Then add these lines to `~/.gradle/gradle.properties` in your home folder, with your own password. The keystore path must be absolute, because Gradle doesn't expand `~`. It is `/Users/you/.android/dwell-release.jks` on macOS and `/home/you/.android/dwell-release.jks` on Linux:
 
 ```properties
-SPENTDAY_KEYSTORE=/Users/you/.android/spentday-release.jks
-SPENTDAY_KEYSTORE_PASSWORD=your-keystore-password
+DWELL_KEYSTORE=/Users/you/.android/dwell-release.jks
+DWELL_KEYSTORE_PASSWORD=your-keystore-password
 ```
 
-Run `chmod 600 ~/.gradle/gradle.properties` so only you can read it. Don't put these lines in `apps/android/gradle.properties`, because that file is committed. You can set the same names as environment variables instead. `SPENTDAY_KEY_ALIAS` and `SPENTDAY_KEY_PASSWORD` are optional. They default to `spentday` and the keystore password. Then build and install:
+Run `chmod 600 ~/.gradle/gradle.properties` so only you can read it. Don't put these lines in `apps/android/gradle.properties`, because that file is committed. You can set the same names as environment variables instead. `DWELL_KEY_ALIAS` and `DWELL_KEY_PASSWORD` are optional. They default to `spentday` and the keystore password. Then build and install:
 
 ```sh
 cd apps/android
@@ -54,20 +56,20 @@ For development, `./gradlew assembleDebug` builds `app-debug.apk`. Don't use it 
 
 ## Release workflow signing
 
-Use the same key for every release and keep a private backup. Create it with the `keytool` command above. From the directory containing `spentday-release.jks`, encode it outside the repo:
+Use the same key for every release and keep a private backup. Create it with the `keytool` command above. From the directory containing `dwell-release.jks`, encode it outside the repo:
 
 ```sh
 umask 077
-base64 -w0 spentday-release.jks > spentday-release.base64       # Linux
-base64 -i spentday-release.jks > spentday-release.base64        # macOS
+base64 -w0 dwell-release.jks > dwell-release.base64       # Linux
+base64 -i dwell-release.jks > dwell-release.base64        # macOS
 ```
 
 Run the command for your OS, then set the repository secrets:
 
 ```sh
-gh secret set ANDROID_KEYSTORE_BASE64 < spentday-release.base64
+gh secret set ANDROID_KEYSTORE_BASE64 < dwell-release.base64
 gh secret set SPENTDAY_KEYSTORE_PASSWORD
-rm spentday-release.base64
+rm dwell-release.base64
 ```
 
 `gh secret set SPENTDAY_KEYSTORE_PASSWORD` prompts for the keystore password. If the alias is not `spentday` or the key password differs, set the optional secrets too:
@@ -77,12 +79,14 @@ gh secret set SPENTDAY_KEY_ALIAS
 gh secret set SPENTDAY_KEY_PASSWORD
 ```
 
+These repository secret names stay unchanged when the product name changes.
+
 Tag and manual Release workflow runs require the signing secrets, and the release waits for the Android job, so a missing secret blocks the whole release. Pull requests build a debug APK and run the unit tests without the release key. The job verifies the APK's signature before uploading it and deletes the temporary keystore even if the build fails.
 
-The workflow takes `versionName` from the shared release version and sets `versionCode` to `major * 10000 + minor * 100 + patch`. Use a higher version for every release, with minor and patch below 100 and a version code between 1 and 2100000000. Prerelease suffixes are rejected. Local builds still default to version name `0.1.0` and code `1`. A local release build therefore can't replace an installed release download, because Android refuses the lower code. Pass `-PspentdayVersionName` and `-PspentdayVersionCode` with a higher version to install over it.
+The workflow takes `versionName` from the shared release version and sets `versionCode` to `major * 10000 + minor * 100 + patch`. Use a higher version for every release, with minor and patch below 100 and a version code between 1 and 2100000000. Prerelease suffixes are rejected. Local builds still default to version name `0.1.0` and code `1`. A local release build therefore can't replace an installed release download, because Android refuses the lower code. Pass `-PdwellVersionName` and `-PdwellVersionCode` with a higher version to install over it.
 
 ## Permissions
 
-The app asks for Usage access, which it needs for per-app time. The website service is optional and off by default. If its switch is greyed out on Android 13 or later, open App info, then ⋮, then Allow restricted settings. Sites are recorded for Chrome, Firefox and DuckDuckGo. Other browsers get app time only, because Spent Day can't yet tell their private tabs apart.
+The app asks for Usage access, which it needs for per-app time. The website service is optional and off by default. If its switch is greyed out on Android 13 or later, open App info, then ⋮, then Allow restricted settings. Sites are recorded for Chrome, Firefox and DuckDuckGo. Other browsers get app time only, because Dwell can't yet tell their private tabs apart.
 
 The database is excluded from backups and device transfers.

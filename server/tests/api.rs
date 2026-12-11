@@ -5,8 +5,8 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 fn app(dir: &tempfile::TempDir) -> Router {
-    spentday_server::router(
-        spentday_server::open_db(&dir.path().join("s.db").to_string_lossy()).unwrap(),
+    dwell_server::router(
+        dwell_server::open_db(&dir.path().join("s.db").to_string_lossy()).unwrap(),
     )
 }
 

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Two fake devices sync through a local spentday-server; prints one device's summary.
+# Two fake devices sync through a local dwell-server; prints one device's summary.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build -q -p spentday-server -p spentday-cli
+cargo build -q -p dwell-server -p dwell-cli
 bin=target/debug
 work=$(mktemp -d)
 port=${PORT:-18787}
-"$bin/spentday-server" --listen "127.0.0.1:$port" --db "$work/server.db" 2>"$work/server.log" &
+"$bin/dwell-server" --listen "127.0.0.1:$port" --db "$work/server.db" 2>"$work/server.log" &
 server_pid=$!
 trap 'kill $server_pid; rm -rf "$work"' EXIT
 until curl -sf "http://127.0.0.1:$port/health" >/dev/null; do sleep 0.1; done
 
-cli() { "$bin/spentday-cli" "$@"; }
+cli() { "$bin/dwell-cli" "$@"; }
 mac="$work/mac.db"
 phone="$work/phone.db"
 cli simulate --db "$mac" --name "MacBook" --platform macos \
@@ -24,7 +24,7 @@ cli simulate --db "$phone" interval --start 1240000 --end 1300000 --app-id com.S
 
 code=$(cli new-code)
 printf '%s\n' "$code" | cli sync --db "$mac" --server "http://127.0.0.1:$port"
-SPENTDAY_SYNC_CODE=$code cli sync --db "$phone" --server "http://127.0.0.1:$port"
+DWELL_SYNC_CODE=$code cli sync --db "$phone" --server "http://127.0.0.1:$port"
 cli sync --db "$mac"
 cli devices --db "$mac"
 cli summary --db "$mac" --from 0 --to 3600000 --bucket-ms 900000 --json

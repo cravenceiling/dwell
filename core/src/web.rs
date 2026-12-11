@@ -3,7 +3,7 @@
 //! URL is cut to its domain here, at the boundary, and never stored.
 
 use crate::store::{Hint, Store};
-use crate::{SpentDayError, Millis, WebPage, apps, now_ms};
+use crate::{DwellError, Millis, WebPage, apps, now_ms};
 
 /// A heartbeat only trusts a hint this young.
 pub const HINT_TTL_MS: Millis = 60_000;
@@ -147,7 +147,7 @@ pub fn record_hint(
     at_ms: Millis,
     browser: &str,
     page: Option<&WebPage>,
-) -> Result<(), SpentDayError> {
+) -> Result<(), DwellError> {
     let domain = match page {
         Some(page) => match normalize_domain(&page.url) {
             Some(domain) => domain,
@@ -167,14 +167,14 @@ pub fn record_hint(
 /// device with a clock behind, or a script replaying old timestamps, keeps the
 /// hints it needs, and a hint from a clock ahead cannot push the cutoff past
 /// real hints.
-pub fn prune(store: &Store) -> Result<(), SpentDayError> {
+pub fn prune(store: &Store) -> Result<(), DwellError> {
     store.prune_hints(HINT_RETENTION_MS, now_ms())
 }
 
 /// The domain browser `app_id` showed at heartbeat `at_ms`: the latest hint
 /// at most `HINT_TTL_MS` old that names this browser, or a browser the app
 /// table does not know (an extension in an unlisted Chromium fork).
-pub fn domain_at(store: &Store, app_id: &str, at_ms: Millis) -> Result<Option<String>, SpentDayError> {
+pub fn domain_at(store: &Store, app_id: &str, at_ms: Millis) -> Result<Option<String>, DwellError> {
     let Some(key) = browser_of(app_id) else {
         return Ok(None);
     };
@@ -209,7 +209,7 @@ pub fn split_interval(
     app_id: &str,
     start_ms: Millis,
     end_ms: Millis,
-) -> Result<Vec<Piece>, SpentDayError> {
+) -> Result<Vec<Piece>, DwellError> {
     let Some(key) = browser_of(app_id) else {
         return Ok(vec![Piece {
             start_ms,

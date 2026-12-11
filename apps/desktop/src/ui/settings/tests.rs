@@ -230,29 +230,29 @@ struct FailOnce {
 impl crate::store::Store for FailOnce {
     fn day(
         &self,
-        q: spentday_core::DayQuery,
-    ) -> Result<spentday_core::DayDetail, spentday_core::SpentDayError> {
+        q: dwell_core::DayQuery,
+    ) -> Result<dwell_core::DayDetail, dwell_core::DwellError> {
         Ok(self.demo.day(q))
     }
     fn summary(
         &self,
-        q: spentday_core::SummaryQuery,
-    ) -> Result<spentday_core::Summary, spentday_core::SpentDayError> {
+        q: dwell_core::SummaryQuery,
+    ) -> Result<dwell_core::Summary, dwell_core::DwellError> {
         Ok(self.demo.summary(q))
     }
     fn new_sync_code(&self) -> String {
         self.demo.new_sync_code()
     }
-    fn sync_config(&self) -> Result<Option<SyncConfig>, spentday_core::SpentDayError> {
+    fn sync_config(&self) -> Result<Option<SyncConfig>, dwell_core::DwellError> {
         if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return Err(spentday_core::SpentDayError::Storage("locked".into()));
+            return Err(dwell_core::DwellError::Storage("locked".into()));
         }
         self.demo.sync_config()
     }
-    fn set_sync_config(&self, c: Option<SyncConfig>) -> Result<(), spentday_core::SpentDayError> {
+    fn set_sync_config(&self, c: Option<SyncConfig>) -> Result<(), dwell_core::DwellError> {
         self.demo.set_sync_config(c)
     }
-    fn sync_now(&self) -> Result<spentday_core::SyncReport, spentday_core::SpentDayError> {
+    fn sync_now(&self) -> Result<dwell_core::SyncReport, dwell_core::DwellError> {
         self.demo.sync_now()
     }
 }

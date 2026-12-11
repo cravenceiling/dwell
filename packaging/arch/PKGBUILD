@@ -1,9 +1,11 @@
-pkgname=spentday
+pkgname=dwell
+replaces=('spentday')
+conflicts=('spentday')
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Screen time across your devices'
 arch=('x86_64')
-url='https://github.com/cravenceiling/spent-day'
+url='https://github.com/cravenceiling/dwell'
 license=('MIT')
 # Rust's LLVM linker cannot read GCC LTO objects from ring and bundled SQLite.
 options=('!debug' '!lto')
@@ -16,7 +18,7 @@ optdepends=('gnome-shell: GNOME Wayland focus tracking'
             'vulkan-driver: GPU rendering'
             'sway: Sway focus tracking'
             'hyprland: Hyprland focus tracking')
-install=spentday.install
+install=dwell.install
 
 # CI packages the checkout, including uncommitted changes in local package checks.
 _source_root="$startdir/../.."
@@ -28,26 +30,26 @@ build() {
 
 package() {
   cd "$_source_root"
-  install -Dm755 apps/desktop/target/release/spentday "$pkgdir/usr/bin/spentday"
+  install -Dm755 apps/desktop/target/release/dwell "$pkgdir/usr/bin/dwell"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 apps/desktop/linux/data/icons/day.spent.SpentDay.svg \
-    "$pkgdir/usr/share/icons/hicolor/scalable/apps/day.spent.SpentDay.svg"
-  install -Dm644 apps/desktop/linux/data/day.spent.SpentDay.desktop \
-    "$pkgdir/usr/share/applications/day.spent.SpentDay.desktop"
-  install -Dm644 apps/desktop/linux/data/day.spent.SpentDay-autostart.desktop \
-    "$pkgdir/usr/share/applications/day.spent.SpentDay-autostart.desktop"
-  sed -i 's|^Exec=spentday|Exec=/usr/bin/spentday|' \
-    "$pkgdir/usr/share/applications/day.spent.SpentDay.desktop" \
-    "$pkgdir/usr/share/applications/day.spent.SpentDay-autostart.desktop"
-  install -Dm644 apps/desktop/linux/data/spentday.service "$pkgdir/usr/lib/systemd/user/spentday.service"
-  sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/spentday --background|' \
-    "$pkgdir/usr/lib/systemd/user/spentday.service"
+  install -Dm644 apps/desktop/linux/data/icons/dev.cravenceiling.Dwell.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.cravenceiling.Dwell.svg"
+  install -Dm644 apps/desktop/linux/data/dev.cravenceiling.Dwell.desktop \
+    "$pkgdir/usr/share/applications/dev.cravenceiling.Dwell.desktop"
+  install -Dm644 apps/desktop/linux/data/dev.cravenceiling.Dwell-autostart.desktop \
+    "$pkgdir/usr/share/applications/dev.cravenceiling.Dwell-autostart.desktop"
+  sed -i 's|^Exec=dwell|Exec=/usr/bin/dwell|' \
+    "$pkgdir/usr/share/applications/dev.cravenceiling.Dwell.desktop" \
+    "$pkgdir/usr/share/applications/dev.cravenceiling.Dwell-autostart.desktop"
+  install -Dm644 apps/desktop/linux/data/dwell.service "$pkgdir/usr/lib/systemd/user/dwell.service"
+  sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/dwell --background|' \
+    "$pkgdir/usr/lib/systemd/user/dwell.service"
   install -Dm644 apps/desktop/linux/gnome-extension/metadata.json \
-    "$pkgdir/usr/share/gnome-shell/extensions/spentday@spent.day/metadata.json"
+    "$pkgdir/usr/share/gnome-shell/extensions/dwell@cravenceiling.dev/metadata.json"
   install -Dm644 apps/desktop/linux/gnome-extension/extension.js \
-    "$pkgdir/usr/share/gnome-shell/extensions/spentday@spent.day/extension.js"
+    "$pkgdir/usr/share/gnome-shell/extensions/dwell@cravenceiling.dev/extension.js"
   install -Dm644 apps/desktop/linux/kwin-script/metadata.json \
-    "$pkgdir/usr/share/kwin/scripts/spentday-focus/metadata.json"
+    "$pkgdir/usr/share/kwin/scripts/dwell-focus/metadata.json"
   install -Dm644 apps/desktop/linux/kwin-script/contents/code/main.js \
-    "$pkgdir/usr/share/kwin/scripts/spentday-focus/contents/code/main.js"
+    "$pkgdir/usr/share/kwin/scripts/dwell-focus/contents/code/main.js"
 }

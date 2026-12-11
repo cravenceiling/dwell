@@ -6,10 +6,10 @@ use crate::app::Shared;
 use crate::demo::Demo;
 use crate::ui::cells::{self, Measure};
 use crate::ui::dash_view;
+use dwell_core::{DayItem, ItemKind, Session};
 use jiff::civil::date;
 use jiff::tz::TimeZone;
 use rune::{Env, Mods, Runtime};
-use spentday_core::{DayItem, ItemKind, Session};
 use std::sync::{Mutex, OnceLock};
 
 const MAC: &str = "demo-mac";
@@ -413,7 +413,7 @@ fn day_keys_and_escape_at_the_top() {
 
 fn configured_runtime() -> Runtime<Dash> {
     let demo = Demo::with_timezone(new_york());
-    *demo.sync.lock().unwrap() = Some(spentday_core::SyncConfig {
+    *demo.sync.lock().unwrap() = Some(dwell_core::SyncConfig {
         server_url: "https://sync.example.com".into(),
         sync_code: "7KQ2-M3XP".into(),
     });

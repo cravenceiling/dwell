@@ -240,7 +240,7 @@
                 "width": 696,
                 "height": 494
               },
-              "name": "spentday-sway-a",
+              "name": "dwell-sway-a",
               "window": null,
               "nodes": [],
               "floating_nodes": [],
@@ -296,7 +296,7 @@
                 "width": 696,
                 "height": 494
               },
-              "name": "spentday-sway-b",
+              "name": "dwell-sway-b",
               "window": null,
               "nodes": [],
               "floating_nodes": [],

@@ -1,6 +1,6 @@
-# Spent Day desktop
+# Dwell desktop
 
-One Rust app on [Rune](https://github.com/anomalyco/rune) for macOS and Linux, linked directly to `spentday-core`. The desktop crate has its own workspace and lockfile so server and CLI builds do not compile Rune.
+One Rust app on [Rune](https://github.com/anomalyco/rune) for macOS and Linux, linked directly to `dwell-core`. The desktop crate has its own workspace and lockfile so server and CLI builds do not compile Rune.
 
 ## Build and install
 
@@ -14,21 +14,21 @@ apps/desktop/macos/bundle.sh
 apps/desktop/macos/install.sh
 ```
 
-`bundle.sh` builds `apps/desktop/macos/build/Spent Day.app`. `install.sh` copies it to `/Applications` and opens it. The scripts target arm64; Intel Macs are not supported yet.
+`bundle.sh` builds `apps/desktop/macos/build/Dwell.app`. `install.sh` copies it to `/Applications` and opens it. A first install also turns on start at login; set `DWELL_NO_AUTOSTART=1` to skip that. After a reinstall, Settings > Launch at login or `"/Applications/Dwell.app/Contents/MacOS/Dwell" --enable-autostart` turns it on. The scripts target arm64; Intel Macs are not supported yet.
 
 On Linux x86_64, install the latest release:
 
 ```sh
-curl -fsSL https://github.com/cravenceiling/spent-day/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/cravenceiling/dwell/releases/latest/download/install.sh | sh
 ```
 
 The installer chooses an Arch package, a Debian package on glibc 2.39 or later, or an AppImage on other distributions. Without sudo, it uses the AppImage. The AppImage requires glibc 2.35 or later.
 
-Spent Day draws its window with Vulkan. When no Vulkan driver is installed, the installer names the package it would add on Arch, Debian or Ubuntu and asks before installing it. Without a terminal to ask on, it skips the driver and prints the install command. Tracking runs without a driver, but the dashboard does not open.
+Dwell draws its window with Vulkan. When no Vulkan driver is installed, the installer names the package it would add on Arch, Debian or Ubuntu and asks before installing it. Without a terminal to ask on, it skips the driver and prints the install command. Tracking runs without a driver, but the dashboard does not open.
 
 The installer enables start at login and starts tracking. On Sway, i3 or Hyprland without an active XDG autostart target, it prints the compositor startup line to add instead. Hyprland under uwsm, including Omarchy, uses the normal autostart entry. Settings > Launch at login turns off the XDG autostart entry. Remove a manually added compositor startup line from its config to turn that off.
 
-Set `SPENTDAY_VERSION=v0.1.0` or `SPENTDAY_VERSION=0.1.0` to choose a release, `SPENTDAY_INSTALL=appimage` to choose AppImage, `SPENTDAY_NO_AUTOSTART=1` to skip start at login, or `SPENTDAY_INSTALL_DRIVER=1` to install a missing Vulkan driver without asking. When piping the installer, pass these variables to `sh`.
+Set `DWELL_VERSION=v0.1.0` or `DWELL_VERSION=0.1.0` to choose a release, `DWELL_INSTALL=appimage` to choose AppImage, `DWELL_NO_AUTOSTART=1` to skip start at login, or `DWELL_INSTALL_DRIVER=1` to install a missing Vulkan driver without asking. When piping the installer, pass these variables to `sh`.
 
 To build from source on Debian 13 or Ubuntu with recent Mesa:
 
@@ -41,55 +41,55 @@ apps/desktop/linux/install.sh --systemd
 
 Linux needs a Vulkan driver. Mesa lavapipe supports machines without a GPU; use trixie or newer for headless renders. Arch build packages are `base-devel git rust libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader libx11 libxcursor libxi hicolor-icon-theme`. Install a Vulkan driver for the machine too.
 
-`PREFIX` changes the Linux install location from `~/.local` and must be absolute. After helper updates, log out and back in to reload the GNOME extension or KWin script. On GNOME enable `spentday@spent.day`; on KDE enable Spent Day Focus under System Settings > Window Management > KWin Scripts.
+`PREFIX` changes the Linux install location from `~/.local` and must be absolute. After helper updates, log out and back in to reload the GNOME extension or KWin script. On GNOME enable `dwell@cravenceiling.dev`; on KDE enable Dwell Focus under System Settings > Window Management > KWin Scripts.
 
 For an unbundled development build:
 
 ```sh
 cd apps/desktop
 cargo build --locked
-./target/debug/spentday --demo --dashboard
+./target/debug/dwell --demo --dashboard
 ```
 
 ## Linux release downloads
 
-For manual installation, download an x86_64 artifact from [Releases](https://github.com/cravenceiling/spent-day/releases).
+For manual installation, download an x86_64 artifact from [Releases](https://github.com/cravenceiling/dwell/releases).
 
 | Artifact | Build base and glibc floor | Install or launch |
 |---|---|---|
-| `.deb` | Ubuntu 24.04, glibc 2.39 | `sudo apt install ./spentday_<version>-1_amd64.deb` |
-| AppImage | Ubuntu 22.04, glibc 2.35 | `chmod +x SpentDay-*.AppImage`, then `./SpentDay-<version>-x86_64.AppImage` |
-| Arch package | Rolling Arch Linux | `sudo pacman -U ./spentday-<version>-1-x86_64.pkg.tar.zst` |
+| `.deb` | Ubuntu 24.04, glibc 2.39 | `sudo apt install ./dwell_<version>-1_amd64.deb` |
+| AppImage | Ubuntu 22.04, glibc 2.35 | `chmod +x Dwell-*.AppImage`, then `./Dwell-<version>-x86_64.AppImage` |
+| Arch package | Rolling Arch Linux | `sudo pacman -U ./dwell-<version>-1-x86_64.pkg.tar.zst` |
 
 The GNOME and KDE Wayland focus helpers require GNOME 45+ or Plasma 6, regardless of the glibc floor. Older GNOME and Plasma versions do not support these helpers.
 
 ### Debian and Ubuntu
 
-The `.deb` installs `/usr/bin/spentday`, the desktop entry, icon, systemd user unit, and system-wide GNOME and KWin helper files. It depends on the runtime libraries and recommends `mesa-vulkan-drivers`. Debian 13 and Ubuntu 24.04 or later meet its libc floor. Install the Vulkan driver for the GPU if Mesa is not appropriate.
+The `.deb` installs `/usr/bin/dwell`, the desktop entry, icon, systemd user unit, and system-wide GNOME and KWin helper files. It depends on the runtime libraries and recommends `mesa-vulkan-drivers`. Debian 13 and Ubuntu 24.04 or later meet its libc floor. Install the Vulkan driver for the GPU if Mesa is not appropriate.
 
-Before moving from `linux/install.sh` to the `.deb`, quit Spent Day and run `systemctl --user disable --now spentday` if the source install used `--systemd`. Remove the files below so the old binary, unit and helpers do not shadow the package. These are the default paths; substitute your `PREFIX`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` if customized.
+Before moving from `linux/install.sh` to the `.deb`, quit Dwell and run `systemctl --user disable --now dwell` if the source install used `--systemd`. Remove the files below so the old binary, unit and helpers do not shadow the package. These are the default paths; substitute your `PREFIX`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` if customized.
 
 ```sh
-rm -f ~/.local/bin/spentday \
-  ~/.local/share/applications/day.spent.SpentDay.desktop \
-  ~/.local/share/icons/hicolor/scalable/apps/day.spent.SpentDay.svg \
-  ~/.config/autostart/day.spent.SpentDay.desktop \
-  ~/.config/systemd/user/spentday.service
-rm -rf ~/.local/share/gnome-shell/extensions/spentday@spent.day \
-  ~/.local/share/kwin/scripts/spentday-focus
+rm -f ~/.local/bin/dwell \
+  ~/.local/share/applications/dev.cravenceiling.Dwell.desktop \
+  ~/.local/share/icons/hicolor/scalable/apps/dev.cravenceiling.Dwell.svg \
+  ~/.config/autostart/dev.cravenceiling.Dwell.desktop \
+  ~/.config/systemd/user/dwell.service
+rm -rf ~/.local/share/gnome-shell/extensions/dwell@cravenceiling.dev \
+  ~/.local/share/kwin/scripts/dwell-focus
 systemctl --user daemon-reload
 ```
 
-Keep `~/.local/share/spentday`, which holds your data. Install the `.deb` after removing the old files.
+Keep `~/.local/share/dwell`, which holds your data. Install the `.deb` after removing the old files.
 
-Start the app with `spentday`. For manual installs, turn on Settings > Launch at login. The toggle also recognizes an enabled `spentday.service` user unit and disables it when turned off. To use that unit instead of a desktop entry, run `systemctl --user enable --now spentday` as your desktop user. The unit needs the environment described under [Linux sessions](#linux-sessions).
+Start the app with `dwell`. For manual installs, turn on Settings > Launch at login. The toggle also recognizes an enabled `dwell.service` user unit and disables it when turned off. To use that unit instead of a desktop entry, run `systemctl --user enable --now dwell` as your desktop user. The unit needs the environment described under [Linux sessions](#linux-sessions).
 
-On GNOME 45+, enable the packaged system-wide extension with `gnome-extensions enable spentday@spent.day`, then log out and back in. If GNOME does not see the newly installed extension yet, log out and back in before running the command too.
+On GNOME 45+, enable the packaged system-wide extension with `gnome-extensions enable dwell@cravenceiling.dev`, then log out and back in. If GNOME does not see the newly installed extension yet, log out and back in before running the command too.
 
 On Plasma 6, enable the packaged KWin script with the same command as `install.sh`:
 
 ```sh
-kwriteconfig6 --file kwinrc --group Plugins --key spentday-focusEnabled true
+kwriteconfig6 --file kwinrc --group Plugins --key dwell-focusEnabled true
 ```
 
 Then log out and back in. Repeat the logout after helper updates. The Arch package uses the same helper setup. Debian and Arch packages ship these helpers system-wide. The one-command installer only enables the packaged copies. Use `--install-helpers` for AppImage and source builds; its user copies shadow packaged helpers.
@@ -107,18 +107,18 @@ sudo apt install libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libvulkan1 
 Use recent Mesa for rendering. The glibc floor alone does not guarantee that an older Vulkan driver supports Rune. Normal AppImage launch needs FUSE. Without it, run:
 
 ```sh
-./SpentDay-<version>-x86_64.AppImage --appimage-extract-and-run
+./Dwell-<version>-x86_64.AppImage --appimage-extract-and-run
 ```
 
 From a GNOME 45+ or Plasma 6 Wayland session, install and enable the focus helper:
 
 ```sh
-./SpentDay-<version>-x86_64.AppImage --install-helpers
+./Dwell-<version>-x86_64.AppImage --install-helpers
 # Without FUSE:
-./SpentDay-<version>-x86_64.AppImage --appimage-extract-and-run --install-helpers
+./Dwell-<version>-x86_64.AppImage --appimage-extract-and-run --install-helpers
 ```
 
-`spentday --install-helpers` also works with a source-built binary. It writes the GNOME extension to `$XDG_DATA_HOME/gnome-shell/extensions/spentday@spent.day` or installs the KWin package at `$XDG_DATA_HOME/kwin/scripts/spentday-focus`, using `~/.local/share` when `XDG_DATA_HOME` is unset. GNOME uses `gnome-extensions enable`; KDE needs `kpackagetool6`, `kwriteconfig6` and `qdbus6`, as with `linux/install.sh`. It enables the KWin script, unloads the previous copy and starts it again. Follow any printed logout instructions. Helper updates may need a logout and login.
+`dwell --install-helpers` also works with a source-built binary. It writes the GNOME extension to `$XDG_DATA_HOME/gnome-shell/extensions/dwell@cravenceiling.dev` or installs the KWin package at `$XDG_DATA_HOME/kwin/scripts/dwell-focus`, using `~/.local/share` when `XDG_DATA_HOME` is unset. GNOME uses `gnome-extensions enable`; KDE needs `kpackagetool6`, `kwriteconfig6` and `qdbus6`, as with `linux/install.sh`. It enables the KWin script, unloads the previous copy and starts it again. Follow any printed logout instructions. Helper updates may need a logout and login.
 
 Turn on Settings > Launch at login to track at login. Keep the AppImage at the same absolute path after enabling it.
 
@@ -136,9 +136,9 @@ Turn on Settings > Launch at login to track at login. Keep the AppImage at the s
 
 The last launch flag wins. Arguments the app does not consume go to Rune, including `--snap`, `--scene`, `--window` and `--tree`.
 
-Closing the dashboard keeps tracking and retains the selected day and drill. Quit Spent Day or Cmd/Ctrl+Q stops the process and flushes the current span. SIGTERM and SIGINT use the same shutdown path. A startup failure opens a fatal window even in background mode; dismissing it exits with code 3. A missing display logs an error and exits with code 1. Before a Linux window launch, including one forwarded to a running instance, Spent Day checks for Vulkan adapters without creating a device. If none is available, it prints installation instructions, attempts a desktop notification and exits with code 4. Background tracking skips this check, and headless tools use Rune's own errors.
+Closing the dashboard keeps tracking and retains the selected day and drill. Quit Dwell or Cmd/Ctrl+Q stops the process and flushes the current span. SIGTERM and SIGINT use the same shutdown path. A startup failure opens a fatal window even in background mode; dismissing it exits with code 3. A missing display logs an error and exits with code 1. Before a Linux window launch, including one forwarded to a running instance, Dwell checks for Vulkan adapters without creating a device. If none is available, it prints installation instructions, attempts a desktop notification and exits with code 4. Background tracking skips this check, and headless tools use Rune's own errors.
 
-On Linux, left-click the hourglass tray icon to show Today, its wall-clock total and up to three apps with their durations. Click the total, an app or Open Dashboard to open or raise the dashboard. The menu also offers Sync Now, Settings… and Quit Spent Day. Sync Now is disabled until sync is configured and shows Syncing… while running. After a startup failure, the menu shows no totals, dashboard actions show the fatal window, and Sync Now and Settings are disabled. Quit uses the same shutdown path as SIGTERM.
+On Linux, left-click the hourglass tray icon to show Today, its wall-clock total and up to three apps with their durations. Click the total, an app or Open Dashboard to open or raise the dashboard. The menu also offers Sync Now, Settings… and Quit Dwell. Sync Now is disabled until sync is configured and shows Syncing… while running. After a startup failure, the menu shows no totals, dashboard actions show the fatal window, and Sync Now and Settings are disabled. Quit uses the same shutdown path as SIGTERM.
 
 A second Linux launch forwards its activation token and whether to show the dashboard to the running process. Demo uses a separate instance name. On macOS, reopening the app opens the retained dashboard.
 
@@ -156,9 +156,9 @@ Appearance and reduced motion follow the system. App colours come from installed
 
 ## Data and permissions
 
-`SPENTDAY_DB` selects another database on both platforms, including release builds. Without it, macOS uses `~/Library/Application Support/SpentDay/spentday.db`; Linux uses `$XDG_DATA_HOME/spentday/spentday.db`, with `~/.local/share` as the fallback. The default data folder is created and reset to mode `0700` on startup. Failure to make it private is a startup error. An override leaves its parent folder alone. The core keeps database files and sidecars at `0600` because they contain the sync code.
+`DWELL_DB` selects another database on both platforms, including release builds. Without it, macOS uses `~/Library/Application Support/Dwell/dwell.db`; Linux uses `$XDG_DATA_HOME/dwell/dwell.db`, with `~/.local/share` as the fallback. The default data folder is created and reset to mode `0700` on startup. Failure to make it private is a startup error. An override leaves its parent folder alone. The core keeps database files and sidecars at `0600` because they contain the sync code.
 
-`apps/desktop/macos/bundle.sh --dev` builds `macos/build/dev/Spent Day.app` with bundle id `day.spent.SpentDay.dev` and the separate `SpentDay Dev` data folder. `--demo` is a runtime flag; `SPENTDAY_DEMO` is no longer used.
+`apps/desktop/macos/bundle.sh --dev` builds `macos/build/dev/Dwell.app` with bundle id `dev.cravenceiling.Dwell.dev` and the separate `Dwell Dev` data folder. `--demo` is a runtime flag; `DWELL_DEMO` is no longer used.
 
 macOS reads the front app through `NSWorkspace`, idle time through `CGEventSource`, media assertions through IOKit and the front window number through `CGWindowListCopyWindowInfo`. These need no Accessibility access. AppleScript reads the front browser window's private flag, id and active tab URL. Automation permission is requested once per scripted browser. Window and page titles are never read by these scripts. The core immediately reduces a URL to its domain and never stores or syncs a full address.
 
@@ -170,7 +170,7 @@ The extension listener binds only `127.0.0.1:7853`. It receives origins, never p
 
 The system tray uses StatusNotifierItem and dbusmenu, with `ItemIsMenu` set so a left click opens the Today menu. The menu reloads today's data before it opens. It appears in Waybar's `tray` module on Omarchy and other Hyprland setups, and in KDE Plasma's system tray. GNOME needs the AppIndicator extension, which Ubuntu ships. The symbolic hourglass follows Waybar's foreground colour. App rows use desktop-entry theme icons or PNG files when available.
 
-Without a tray host, Spent Day logs a line each time the host goes away and keeps tracking. The icon registers when a host starts or restarts, including Waybar. Use `spentday --dashboard` to open a background instance without a tray host. The app writes its embedded icon on every start to `$XDG_RUNTIME_DIR/spentday/icons/spentday-symbolic.svg` and to `hicolor/scalable/apps/` below that folder. GTK hosts such as Waybar before 0.16 find only the first; KDE and newer Waybar look in `hicolor` first. Without `XDG_RUNTIME_DIR`, it uses an `icons` folder beside the database.
+Without a tray host, Dwell logs a line each time the host goes away and keeps tracking. The icon registers when a host starts or restarts, including Waybar. Use `dwell --dashboard` to open a background instance without a tray host. The app writes its embedded icon on every start to `$XDG_RUNTIME_DIR/dwell/icons/dwell-symbolic.svg` and to `hicolor/scalable/apps/` below that folder. GTK hosts such as Waybar before 0.16 find only the first; KDE and newer Waybar look in `hicolor` first. Without `XDG_RUNTIME_DIR`, it uses an `icons` folder beside the database.
 
 | Session | App in front | Idle source |
 |---|---|---|
@@ -182,40 +182,42 @@ Without a tray host, Spent Day logs a line each time the host goes away and keep
 
 Sway and Hyprland replies include window titles. The collector parses them in memory, takes the app id and drops the rest. No title reaches the core.
 
-After 180 seconds without input, away time starts at the last input. Idle inhibitors or media in the focused app keep the user present. Checks run every 5 seconds on a worker, with a 2-second deadline per round. A positive check lasts 30 seconds; failed or missing checks do not renew it. Music in another app does not count. Sleep and lock close the open span. Without an idle source, time away from the keyboard counts as focused-app time and the app logs a warning. `SPENTDAY_AWAY_AFTER_SECS` shortens the threshold for tests; `SPENTDAY_COLLECTOR` selects `x11`, `sway`, `hyprland`, `gnome` or `kde`.
+After 180 seconds without input, away time starts at the last input. Idle inhibitors or media in the focused app keep the user present. Checks run every 5 seconds on a worker, with a 2-second deadline per round. A positive check lasts 30 seconds; failed or missing checks do not renew it. Music in another app does not count. Sleep and lock close the open span. Without an idle source, time away from the keyboard counts as focused-app time and the app logs a warning. `DWELL_AWAY_AFTER_SECS` shortens the threshold for tests; `DWELL_COLLECTOR` selects `x11`, `sway`, `hyprland`, `gnome` or `kde`.
 
-The systemd user service needs `DISPLAY` or `WAYLAND_DISPLAY` in the user manager environment and `graphical-session.target`. GNOME and KDE provide these. Sway needs configuration to run autostart entries. Hyprland runs them only under uwsm, which Omarchy uses. Without uwsm, add `exec-once = spentday --background` to `hyprland.conf`. A compositor startup line is often simpler:
+The systemd user service needs `DISPLAY` or `WAYLAND_DISPLAY` in the user manager environment and `graphical-session.target`. GNOME and KDE provide these. Sway needs configuration to run autostart entries. Hyprland runs them only under uwsm, which Omarchy uses. Without uwsm, add `exec-once = dwell --background` to `hyprland.conf`. A compositor startup line is often simpler:
 
 ```text
 # Sway
-exec ~/.local/bin/spentday --background
+exec ~/.local/bin/dwell --background
 # Hyprland
-exec-once = ~/.local/bin/spentday --background
+exec-once = ~/.local/bin/dwell --background
 ```
 
 For a Sway systemd setup, import the compositor environment with `exec systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP` and configure the graphical session target as described by the compositor.
 
-The GNOME helper answers only Spent Day's focus-bus owner. KWin reports are accepted only from KWin's connection. Unsandboxed programs running as the same user can read the database or load KWin scripts; these checks do not isolate them. Sway and Hyprland command timeouts stop their process group, but wrappers that create another session can leave child processes running. Presence sampling can miss a few seconds around media changes. Wayland idle watches the first seat, so input on another seat may count as away.
+The GNOME helper answers only Dwell's focus-bus owner. KWin reports are accepted only from KWin's connection. Unsandboxed programs running as the same user can read the database or load KWin scripts; these checks do not isolate them. Sway and Hyprland command timeouts stop their process group, but wrappers that create another session can leave child processes running. Presence sampling can miss a few seconds around media changes. Wayland idle watches the first seat, so input on another seat may count as away.
 
 Real GNOME, KDE and Hyprland sessions remain manual checks. Tests use GNOME and KWin stand-ins and a recorded Hyprland reply. See [Testing](../../docs/TESTING.md).
 
 ## Signing
 
-`bundle.sh` uses `SPENTDAY_SIGN_IDENTITY`, otherwise a valid local `Spent Day Dev` identity, otherwise ad-hoc signing. The bundle uses the hardened runtime with the Apple-events entitlement. Stable identity, bundle id and executable name preserve Automation grants across updates; ad-hoc rebuilds ask again.
+An existing "Spent Day Dev" certificate is no longer used; run `apps/desktop/macos/make-dev-cert.sh` again to create "Dwell Dev".
 
-`make-dev-cert.sh` creates and trusts a self-signed identity and lets `/usr/bin/codesign` use its key without a password prompt. Any program running as the same user can then sign with that identity and reuse its Automation grants. Use it only on a Mac that is not shared. Remove it with `security delete-identity -c "Spent Day Dev" -t`; Keychain Access labels its key "Imported Private Key". An Apple Development identity offers a prompt per signing operation only if its key's access controls require one; Always Allow removes that distinction.
+`bundle.sh` uses `DWELL_SIGN_IDENTITY`, otherwise a valid local `Dwell Dev` identity, otherwise ad-hoc signing. The bundle uses the hardened runtime with the Apple-events entitlement. Stable identity, bundle id and executable name preserve Automation grants across updates; ad-hoc rebuilds ask again.
+
+`make-dev-cert.sh` creates and trusts a self-signed identity and lets `/usr/bin/codesign` use its key without a password prompt. Any program running as the same user can then sign with that identity and reuse its Automation grants. Use it only on a Mac that is not shared. Remove it with `security delete-identity -c "Dwell Dev" -t`; Keychain Access labels its key "Imported Private Key". An Apple Development identity offers a prompt per signing operation only if its key's access controls require one; Always Allow removes that distinction.
 
 ## Release signing
 
-Run `scripts/make-release-cert.sh` once. It writes a ten-year `Spent Day Release` identity and password into a temporary directory and prints the `gh secret set` commands for `MACOS_SIGN_P12` and `MACOS_SIGN_P12_PASSWORD`. It changes no keychain or GitHub settings itself. Keep a private backup, set the repository secrets and remove the temporary files. Reuse the same identity for later releases.
+Run `scripts/make-release-cert.sh` once. It writes a ten-year `Dwell Release` identity and password into a temporary directory and prints the `gh secret set` commands for `MACOS_SIGN_P12` and `MACOS_SIGN_P12_PASSWORD`. It changes no keychain or GitHub settings itself. Keep a private backup, set the repository secrets and remove the temporary files. Reuse the same identity for later releases.
 
 Tag and manual release builds import the identity into a temporary keychain and trust it for code signing. After the build they delete the keychain; the trust setting goes with the runner VM. Without secrets they sign ad hoc and warn. Pull request builds always sign ad hoc and never import secrets. The app is not notarized. After every download, including updates, allow the blocked launch in System Settings > Privacy & Security > Open Anyway.
 
 A manual Release workflow run uploads the DMG, Arch package, `.deb`, AppImage and signed Android APK without publishing. Android requires its [signing secrets](../android/README.md#release-workflow-signing); pull requests build only a debug APK. Download the DMG and check its mounted app:
 
 ```sh
-codesign --verify --strict '/Volumes/Spent Day/Spent Day.app'
-codesign -dv --verbose=4 '/Volumes/Spent Day/Spent Day.app' 2>&1
+codesign --verify --strict '/Volumes/Dwell/Dwell.app'
+codesign -dv --verbose=4 '/Volumes/Dwell/Dwell.app' 2>&1
 ```
 
 Verification must pass. A release signed with the configured identity must not report `Signature=adhoc`; a pull request artifact does.

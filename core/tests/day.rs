@@ -1,13 +1,13 @@
-use spentday_core::{DayQuery, ItemKind, Platform, SpentDay};
+use dwell_core::{DayQuery, ItemKind, Platform, Dwell};
 
 fn read(
     rows: &[(&str, i64, i64, &str, Option<&str>)],
     start: i64,
     end: i64,
-) -> spentday_core::DayDetail {
+) -> dwell_core::DayDetail {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("day.db");
-    let core = SpentDay::open(
+    let core = Dwell::open(
         path.to_string_lossy().into(),
         "Test".into(),
         Platform::Macos,
@@ -164,7 +164,7 @@ fn canonical_app_and_ranked_platform_ids_match_summary() {
 fn app_name_comes_from_span_with_latest_end_even_when_clipped() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("day.db");
-    let core = SpentDay::open(
+    let core = Dwell::open(
         path.to_string_lossy().into(),
         "Test".into(),
         Platform::Macos,

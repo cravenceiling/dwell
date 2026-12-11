@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Creates a self-signed "Spent Day Dev" code-signing identity in the login keychain, so
+# Creates a self-signed "Dwell Dev" code-signing identity in the login keychain, so
 # local builds keep a stable signature. macOS may ask for your login password to trust it.
 # It trusts the certificate for code signing and lets /usr/bin/codesign use the key without
-# asking, so any program running as you can sign code as "Spent Day Dev". The README
+# asking, so any program running as you can sign code as "Dwell Dev". The README
 # explains the trade-off and the alternative, an Apple Development certificate.
 set -euo pipefail
 
-name="Spent Day Dev"
+name="Dwell Dev"
 keychain="$HOME/Library/Keychains/login.keychain-db"
 
 if security find-identity -v -p codesigning "$keychain" | grep -q "\"$name\""; then

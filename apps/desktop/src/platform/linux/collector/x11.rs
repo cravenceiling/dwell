@@ -190,10 +190,7 @@ mod tests {
         assert_eq!(app_id(b"chromium\0Chromium\0").as_deref(), Some("chromium"));
         assert_eq!(app_id(b"Navigator\0firefox\0").as_deref(), Some("firefox"));
         assert_eq!(app_id(b"xterm\0XTerm\0").as_deref(), Some("xterm"));
-        assert_eq!(
-            app_id(b"spentday-a\0SpentDayA\0").as_deref(),
-            Some("SpentDayA")
-        );
+        assert_eq!(app_id(b"dwell-a\0DwellA\0").as_deref(), Some("DwellA"));
         assert_eq!(
             app_id(b"org.gnome.Nautilus\0org.gnome.Nautilus\0").as_deref(),
             Some("org.gnome.Nautilus")

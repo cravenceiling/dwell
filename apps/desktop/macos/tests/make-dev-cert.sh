@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that make-dev-cert.sh removes what it imported when it fails or is interrupted, keeps it
-# when it finishes, and stops when a "Spent Day Dev" that isn't valid is already there.
+# when it finishes, and stops when a "Dwell Dev" that isn't valid is already there.
 # `security` is a shim that writes down its calls, so no keychain and no trust setting is touched.
 set -euo pipefail
 
@@ -22,7 +22,7 @@ echo "$*" >> "$CALLS"
 esac
 if [ "$1" = find-identity ]; then
   if grep -q '^add-trusted-cert' "$CALLS" || { [ "${EXISTING:-}" = invalid ] && [ "$2" != -v ]; }; then
-    echo '  1) ABCD "Spent Day Dev"'
+    echo '  1) ABCD "Dwell Dev"'
   fi
 fi
 exit 0
@@ -68,7 +68,7 @@ run "removes the identity on SIGTERM" "add-trusted-cert:TERM" 143 yes
 run "removes the identity on SIGHUP" "add-trusted-cert:HUP" 129 yes
 run "removes the identity on SIGINT" "add-trusted-cert:INT" 130 yes
 run "stops when one that isn't valid is there" "none:" 1 no invalid
-if ! grep -q '^import' "$work/calls" && grep -q 'security delete-identity -c "Spent Day Dev" -t' "$work/out"; then
+if ! grep -q '^import' "$work/calls" && grep -q 'security delete-identity -c "Dwell Dev" -t' "$work/out"; then
   echo "ok    make-dev-cert.sh imports nothing then, and says how to remove the old one"
 else
   echo "FAIL  make-dev-cert.sh imports nothing then, and says how to remove the old one"

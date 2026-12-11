@@ -5,6 +5,7 @@ use super::{
     recorder::Recorder,
 };
 use block2::RcBlock;
+use dwell_core::{Dwell, DwellError};
 use objc2::Message;
 use objc2::{
     rc::{Retained, autoreleasepool},
@@ -15,7 +16,6 @@ use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSObjectProtocol,
     NSString,
 };
-use spentday_core::{SpentDay, SpentDayError};
 use std::{
     collections::HashSet,
     sync::{Arc, mpsc},
@@ -51,17 +51,17 @@ impl Tracking {
         if self.done.recv_timeout(Duration::from_secs(3)).is_ok() {
             let _ = self.worker.join();
         } else {
-            eprintln!("Spent Day collector did not stop within 3 seconds");
+            eprintln!("Dwell collector did not stop within 3 seconds");
         }
     }
 }
-pub fn start(core: Arc<SpentDay>, on_fatal: Box<dyn FnOnce(String) + Send>) -> Tracking {
+pub fn start(core: Arc<Dwell>, on_fatal: Box<dyn FnOnce(String) + Send>) -> Tracking {
     let (events, receive) = mpsc::channel();
     let (finished, done) = mpsc::channel();
     let answers = events.clone();
     let observers = events.clone();
     let worker = thread::Builder::new()
-        .name("spentday-collector".into())
+        .name("dwell-collector".into())
         .spawn(move || {
             let mut collector = autoreleasepool(|_| {
                 let subscriptions = Observers::new(observers);
@@ -122,7 +122,7 @@ pub fn start(core: Arc<SpentDay>, on_fatal: Box<dyn FnOnce(String) + Send>) -> T
     }
 }
 struct Collector {
-    core: Arc<SpentDay>,
+    core: Arc<Dwell>,
     recorder: Recorder,
     hidden: HashSet<Hidden>,
     last_seen: LastSeen,
@@ -166,14 +166,14 @@ impl Collector {
         );
     }
 }
-fn log(what: &str, result: Result<(), SpentDayError>) {
+fn log(what: &str, result: Result<(), DwellError>) {
     if let Err(error) = result {
         let message = match error {
-            SpentDayError::Network(_) => "couldn't reach the sync server or read its answer".into(),
-            SpentDayError::Server { status, .. } => format!("the sync server answered {status}"),
+            DwellError::Network(_) => "couldn't reach the sync server or read its answer".into(),
+            DwellError::Server { status, .. } => format!("the sync server answered {status}"),
             error => error.to_string(),
         };
-        eprintln!("Spent Day {what} failed: {message}");
+        eprintln!("Dwell {what} failed: {message}");
     }
 }
 struct Observer {

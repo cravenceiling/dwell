@@ -2,7 +2,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const GNOME: &[(&str, &str)] = &[
+pub(crate) const GNOME: &[(&str, &str)] = &[
     (
         "metadata.json",
         include_str!("../linux/gnome-extension/metadata.json"),
@@ -12,7 +12,7 @@ const GNOME: &[(&str, &str)] = &[
         include_str!("../linux/gnome-extension/extension.js"),
     ),
 ];
-const KWIN: &[(&str, &str)] = &[
+pub(crate) const KWIN: &[(&str, &str)] = &[
     (
         "metadata.json",
         include_str!("../linux/kwin-script/metadata.json"),
@@ -23,7 +23,20 @@ const KWIN: &[(&str, &str)] = &[
     ),
 ];
 
-fn write_package(root: &Path, files: &[(&str, &str)]) -> io::Result<()> {
+pub(crate) fn remove_legacy_helpers(data: &Path) -> io::Result<()> {
+    for legacy in [
+        "gnome-shell/extensions/spentday@spent.day",
+        "kwin/scripts/spentday-focus",
+    ] {
+        let path = data.join(legacy);
+        if path.is_dir() {
+            std::fs::remove_dir_all(path)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_package(root: &Path, files: &[(&str, &str)]) -> io::Result<()> {
     for (name, contents) in files {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap())?;
@@ -52,6 +65,7 @@ pub fn install() -> io::Result<()> {
             )));
         }
     }
+    let data = crate::platform::data_dir().map_err(io::Error::other)?;
     if desktop.contains("GNOME") {
         let output = Command::new("gnome-shell")
             .arg("--version")
@@ -73,24 +87,23 @@ pub fn install() -> io::Result<()> {
                 version.trim()
             )));
         }
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
-            .ok_or_else(|| io::Error::other("HOME or XDG_DATA_HOME must be set"))?;
+        remove_legacy_helpers(&data)?;
         write_package(
-            &data.join("gnome-shell/extensions/spentday@spent.day"),
+            &data.join("gnome-shell/extensions/dwell@cravenceiling.dev"),
             GNOME,
         )?;
         if !Command::new("gnome-extensions")
-            .args(["enable", "spentday@spent.day"])
+            .args(["enable", "dwell@cravenceiling.dev"])
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
         {
-            println!("Log out and back in, then run: gnome-extensions enable spentday@spent.day");
+            println!(
+                "Log out and back in, then run: gnome-extensions enable dwell@cravenceiling.dev"
+            );
         }
     } else if desktop.contains("KDE") {
+        remove_legacy_helpers(&data)?;
         // kpackagetool chooses the user's XDG data directory and handles existing installs.
         let package = tempfile::tempdir()?;
         write_package(package.path(), KWIN)?;
@@ -117,7 +130,7 @@ pub fn install() -> io::Result<()> {
                 "--group",
                 "Plugins",
                 "--key",
-                "spentday-focusEnabled",
+                "dwell-focusEnabled",
                 "true",
             ])
             .status()?
@@ -132,7 +145,7 @@ pub fn install() -> io::Result<()> {
                 "org.kde.KWin",
                 "/Scripting",
                 "org.kde.kwin.Scripting.unloadScript",
-                "spentday-focus",
+                "dwell-focus",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -147,4 +160,42 @@ pub fn install() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_only_old_user_helpers() {
+        let data = tempfile::tempdir().unwrap();
+        for name in [
+            "gnome-shell/extensions/spentday@spent.day",
+            "kwin/scripts/spentday-focus",
+            "gnome-shell/extensions/dwell@cravenceiling.dev",
+            "kwin/scripts/dwell-focus",
+        ] {
+            let path = data.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("metadata.json"), "keep").unwrap();
+        }
+        remove_legacy_helpers(data.path()).unwrap();
+        remove_legacy_helpers(data.path()).unwrap();
+        assert!(
+            !data
+                .path()
+                .join("gnome-shell/extensions/spentday@spent.day")
+                .exists()
+        );
+        assert!(!data.path().join("kwin/scripts/spentday-focus").exists());
+        for name in [
+            "gnome-shell/extensions/dwell@cravenceiling.dev",
+            "kwin/scripts/dwell-focus",
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(data.path().join(name).join("metadata.json")).unwrap(),
+                "keep"
+            );
+        }
+    }
 }

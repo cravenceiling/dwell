@@ -6,8 +6,8 @@ use crate::layout::{self, MapItem, Rect};
 use crate::palette::Palette;
 use crate::ui::dash::{CellId, Drill};
 use crate::{day, format};
+use dwell_core::{DayDetail, Session};
 use jiff::tz::TimeZone;
-use spentday_core::{DayDetail, Session};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MapLayout {
@@ -282,7 +282,7 @@ impl MapLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spentday_core::{DayItem, DeviceDay, DeviceInfo, ItemKind, Platform};
+    use dwell_core::{DayItem, DeviceDay, DeviceInfo, ItemKind, Platform};
 
     fn layout(
         detail: &DayDetail,

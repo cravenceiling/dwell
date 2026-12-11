@@ -1,8 +1,8 @@
 //! Summary sentences and the three overview detail lines.
 
 use crate::{day, format::duration, layout::union_sessions};
+use dwell_core::{DayDetail, DayItem, DeviceDay};
 use jiff::{Timestamp, tz::TimeZone};
-use spentday_core::{DayDetail, DayItem, DeviceDay};
 
 pub fn day_sentence(
     detail: &DayDetail,
@@ -217,7 +217,7 @@ mod tests {
                 .as_millisecond();
             for device in &mut detail.devices {
                 device.items.truncate(1);
-                device.items[0].sessions = vec![spentday_core::Session {
+                device.items[0].sessions = vec![dwell_core::Session {
                     start_ms: start,
                     end_ms: query.end_ms,
                 }];

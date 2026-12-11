@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End to end: builds Spent Day with --dev, runs it on a scratch database, switches between Finder
+# End to end: builds Dwell with --dev, runs it on a scratch database, switches between Finder
 # and TextEdit, quits (which flushes), then checks the spans the core recorded
 # against the front app this script saw. Other apps may come to the front during
 # the run; their time just has to be recorded too. Exits nonzero on any mismatch.
@@ -7,23 +7,23 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
-app="$here/build/dev/Spent Day.app"
+app="$here/build/dev/Dwell.app"
 tolerance_ms=1500
 
 work=""
 watcher=""
-spentday=""
+dwell=""
 # Installed before anything it cleans up exists, so an early failure leaves nothing behind.
 cleanup() {
   [ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true
-  [ -z "$spentday" ] || kill -9 "$spentday" 2>/dev/null || true
+  [ -z "$dwell" ] || kill -9 "$dwell" 2>/dev/null || true
   [ -z "$work" ] || rm -rf "$work"
 }
 trap cleanup EXIT
 work="$(mktemp -d)"
-# The database lives and dies with the temp dir. SPENTDAY_DB from the caller is never read,
+# The database lives and dies with the temp dir. DWELL_DB from the caller is never read,
 # so a database the caller points at is never touched.
-db="$work/spentday.db"
+db="$work/dwell.db"
 
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -32,17 +32,17 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 idle_s=$(ioreg -c IOHIDSystem | awk '/HIDIdleTime/ && !seen { print int($NF / 1e9); seen = 1 }')
 if [ "$idle_s" -gt 150 ]; then
-  fail "no input for ${idle_s}s, so Spent Day would count this run as away. Move the mouse and run again."
+  fail "no input for ${idle_s}s, so Dwell would count this run as away. Move the mouse and run again."
 fi
 
 textedit_was_running=0
 pgrep -x TextEdit >/dev/null && textedit_was_running=1
 
 # The dev build has its own defaults domain. Marking onboarding done keeps it from opening a window.
-defaults write day.spent.SpentDay.dev onboardingDone -bool true
-# SPENTDAY_DEMO from the caller would swap in demo data and make the check meaningless.
-env -u SPENTDAY_DEMO SPENTDAY_DB="$db" "$app/Contents/MacOS/SpentDay" --background &
-spentday=$!
+defaults write dev.cravenceiling.Dwell.dev onboardingDone -bool true
+# DWELL_DEMO from the caller would swap in demo data and make the check meaningless.
+env -u DWELL_DEMO DWELL_DB="$db" "$app/Contents/MacOS/Dwell" --background &
+dwell=$!
 # Writes "<ms> <bundle id>" whenever the front app changes.
 (
   last=""
@@ -66,17 +66,17 @@ quit=$(now_ms)
 kill "$watcher"
 watcher=""
 
-kill -TERM "$spentday"
-for _ in $(seq 20); do kill -0 "$spentday" 2>/dev/null || break; sleep 0.5; done
-kill -0 "$spentday" 2>/dev/null && fail "Spent Day ignored SIGTERM"
-spentday=""
-echo "Spent Day quit on SIGTERM"
+kill -TERM "$dwell"
+for _ in $(seq 20); do kill -0 "$dwell" 2>/dev/null || break; sleep 0.5; done
+kill -0 "$dwell" 2>/dev/null && fail "Dwell ignored SIGTERM"
+dwell=""
+echo "Dwell quit on SIGTERM"
 if [ "$textedit_was_running" = 0 ]; then
   osascript -e 'tell application id "com.apple.TextEdit" to quit saving no'
 fi
 
 cd "$root"
-spans="$(cargo run -q -p spentday-cli -- spans --json --limit 1000 --db "$db")"
+spans="$(cargo run -q -p dwell-cli -- spans --json --limit 1000 --db "$db")"
 
 # The front app's visits between the first switch and quit, from the watcher's log.
 seen="$(awk -v from="$started" -v to="$quit" '

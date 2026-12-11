@@ -118,7 +118,7 @@ impl BrowserPages {
         let (worker_cache, worker_window, worker_clock) =
             (cache.clone(), window.clone(), clock.clone());
         std::thread::Builder::new()
-            .name("spentday-browser".into())
+            .name("dwell-browser".into())
             .spawn(move || {
                 let mut query = autoreleasepool(|_| make_query());
                 let mut backoff = HashMap::new();

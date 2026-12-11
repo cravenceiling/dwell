@@ -7,11 +7,11 @@ export CFLAGS="${CFLAGS:-} -fno-lto"
 target="${CARGO_TARGET_DIR:-$repo/apps/desktop/target}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-appdir="$tmp/SpentDay.AppDir"
-install -Dm755 "$target/release/spentday" "$appdir/usr/bin/spentday"
-install -Dm644 apps/desktop/linux/data/day.spent.SpentDay.desktop "$appdir/day.spent.SpentDay.desktop"
-install -Dm644 apps/desktop/linux/data/icons/day.spent.SpentDay.svg "$appdir/day.spent.SpentDay.svg"
-install -Dm644 LICENSE "$appdir/usr/share/licenses/spentday/LICENSE"
+appdir="$tmp/Dwell.AppDir"
+install -Dm755 "$target/release/dwell" "$appdir/usr/bin/dwell"
+install -Dm644 apps/desktop/linux/data/dev.cravenceiling.Dwell.desktop "$appdir/dev.cravenceiling.Dwell.desktop"
+install -Dm644 apps/desktop/linux/data/icons/dev.cravenceiling.Dwell.svg "$appdir/dev.cravenceiling.Dwell.svg"
+install -Dm644 LICENSE "$appdir/usr/share/licenses/dwell/LICENSE"
 install -m755 packaging/linux/AppRun "$appdir/AppRun"
 
 # No host libraries are copied. In particular, Vulkan/Mesa, Wayland, xkbcommon and X11
@@ -24,4 +24,4 @@ chmod +x "$tmp/appimagetool"
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/desktop/Cargo.toml | head -1)"
 mkdir -p dist
 ARCH=x86_64 "$tmp/appimagetool" --appimage-extract-and-run --runtime-file "$tmp/runtime" \
-    "$appdir" "$repo/dist/SpentDay-$version-x86_64.AppImage"
+    "$appdir" "$repo/dist/Dwell-$version-x86_64.AppImage"

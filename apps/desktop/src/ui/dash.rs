@@ -4,10 +4,10 @@ use crate::app::Shared;
 use crate::palette::Palette;
 use crate::ui::settings::Prefs;
 use crate::{day, format, jobs};
+use dwell_core::{DayDetail, DayQuery};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rune::{Chord, Key, KeyEvent, Spring, Tx};
-use spentday_core::{DayDetail, DayQuery};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

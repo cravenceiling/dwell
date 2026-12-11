@@ -1,14 +1,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use spentday_core::{
-    Activity, DomainUsage, SpentDay, SpentDayError, Platform, SummaryQuery, SyncConfig, SyncReport,
+use dwell_core::{
+    Activity, DomainUsage, Dwell, DwellError, Platform, SummaryQuery, SyncConfig, SyncReport,
     WebPage,
 };
 
-/// Starts spentday-server in-process on a random port and returns its URL.
+/// Starts dwell-server in-process on a random port and returns its URL.
 fn start_server(dir: &tempfile::TempDir) -> String {
-    let conn = spentday_server::open_db(&dir.path().join("server.db").to_string_lossy()).unwrap();
+    let conn = dwell_server::open_db(&dir.path().join("server.db").to_string_lossy()).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -19,7 +19,7 @@ fn start_server(dir: &tempfile::TempDir) -> String {
             .unwrap();
         rt.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-            spentday_server::serve(listener, conn).await.unwrap();
+            dwell_server::serve(listener, conn).await.unwrap();
         });
     });
     url
@@ -111,8 +111,8 @@ fn forward(agent: &ureq::Agent, shared: &Proxy, upstream: &str, mut request: tin
     let _ = request.respond(tiny_http::Response::from_data(body).with_status_code(status));
 }
 
-fn open(dir: &tempfile::TempDir, file: &str, name: &str, platform: Platform) -> Arc<SpentDay> {
-    SpentDay::open(
+fn open(dir: &tempfile::TempDir, file: &str, name: &str, platform: Platform) -> Arc<Dwell> {
+    Dwell::open(
         dir.path().join(file).to_string_lossy().into_owned(),
         name.into(),
         platform,
@@ -143,7 +143,7 @@ fn counts(r: SyncReport) -> (u64, u64) {
     (r.pushed_spans, r.pulled_spans)
 }
 
-fn devices_of(m: &SpentDay, q: SummaryQuery) -> Vec<(String, i64)> {
+fn devices_of(m: &Dwell, q: SummaryQuery) -> Vec<(String, i64)> {
     m.summary(q)
         .unwrap()
         .by_device
@@ -448,10 +448,10 @@ fn another_code_sees_nothing_and_typos_are_rejected() {
         server_url: server,
         sync_code: typo,
     }));
-    assert!(matches!(err, Err(SpentDayError::InvalidSyncCode)), "{err:?}");
+    assert!(matches!(err, Err(DwellError::InvalidSyncCode)), "{err:?}");
 }
 
-fn device_total(m: &SpentDay, device_id: &str) -> i64 {
+fn device_total(m: &Dwell, device_id: &str) -> i64 {
     m.summary(SummaryQuery {
         start_ms: 0,
         end_ms: 100_000,
@@ -462,7 +462,7 @@ fn device_total(m: &SpentDay, device_id: &str) -> i64 {
     .total_ms
 }
 
-fn join(server: &str, code: &str, devices: &[&Arc<SpentDay>]) {
+fn join(server: &str, code: &str, devices: &[&Arc<Dwell>]) {
     for m in devices {
         m.set_sync_config(Some(SyncConfig {
             server_url: server.into(),
@@ -477,8 +477,8 @@ fn two_handles_on_one_database_never_reuse_a_rev() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(&dir);
     let path = dir.path().join("a.db").to_string_lossy().into_owned();
-    let a1 = SpentDay::open(path.clone(), "A".into(), Platform::Android).unwrap();
-    let a2 = SpentDay::open(path, "A".into(), Platform::Android).unwrap();
+    let a1 = Dwell::open(path.clone(), "A".into(), Platform::Android).unwrap();
+    let a2 = Dwell::open(path, "A".into(), Platform::Android).unwrap();
     let b = open(&dir, "b.db", "B", Platform::Linux);
     let code = a1.new_sync_code();
     join(&server, &code, &[&a1, &b]);
@@ -514,12 +514,12 @@ fn reingested_intervals_replace_their_old_pieces_on_every_device() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(&dir);
     let path = dir.path().join("phone.db").to_string_lossy().into_owned();
-    let phone = SpentDay::open(path.clone(), "Pixel".into(), Platform::Android).unwrap();
+    let phone = Dwell::open(path.clone(), "Pixel".into(), Platform::Android).unwrap();
     let mac = open(&dir, "mac.db", "MacBook", Platform::Macos);
     let code = phone.new_sync_code();
     join(&server, &code, &[&phone, &mac]);
     let id = phone.device().id;
-    let hint = |m: &SpentDay, at: i64, url: &str| {
+    let hint = |m: &Dwell, at: i64, url: &str| {
         m.web_hint(
             at,
             "com.android.chrome".into(),
@@ -543,7 +543,7 @@ fn reingested_intervals_replace_their_old_pieces_on_every_device() {
     // UsageStats reports the same interval again: one piece instead of three.
     hint(&phone, 100_000 + 7 * 24 * 3_600_000 + 1, "example.com/");
     drop(phone);
-    let phone = SpentDay::open(path, "Pixel".into(), Platform::Android).unwrap();
+    let phone = Dwell::open(path, "Pixel".into(), Platform::Android).unwrap();
     phone
         .record_interval(0, 100_000, chrome("com.android.chrome", None))
         .unwrap();
@@ -710,7 +710,7 @@ fn a_failing_push_still_pulls() {
     proxy.fail_push.store(true, Ordering::SeqCst);
     let err = a.sync_now();
     assert!(
-        matches!(err, Err(SpentDayError::Server { status: 503, .. })),
+        matches!(err, Err(DwellError::Server { status: 503, .. })),
         "{err:?}"
     );
     assert_eq!(

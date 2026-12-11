@@ -1,5 +1,5 @@
 #!/bin/sh
-# Zips the extension for each store: dist/spentday-chrome.zip and dist/spentday-firefox.zip.
+# Zips the extension for each store: dist/dwell-chrome.zip and dist/dwell-firefox.zip.
 # Chrome only reads background.service_worker and Firefox only reads background.scripts,
 # so each package keeps its own key and drops what the other store would warn about.
 set -eu
@@ -20,7 +20,7 @@ else:
     del m["background"]["service_worker"]
 json.dump(m, open(dst, "w"), indent=2)
 PY
-  (cd "$stage" && zip -qr "../spentday-$target.zip" .)
+  (cd "$stage" && zip -qr "../dwell-$target.zip" .)
   rm -rf "$stage"
 done
 ls -l dist

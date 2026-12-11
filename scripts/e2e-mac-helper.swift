@@ -4,7 +4,7 @@
 //   e2e-mac-helper hold-front      until killed, holds a display-sleep assertion on behalf of
 //                                  whichever app is in front
 //
-// The Spent Day app counts the user as away after 3 minutes without input, unless the app in
+// The Dwell app counts the user as away after 3 minutes without input, unless the app in
 // front holds the display awake, as a playing video does. hold-front lets the test run on a
 // Mac nobody is touching. It works up to 2 hours after the last real input (heldAwakeCap).
 import AppKit
@@ -31,7 +31,7 @@ case "hold-front":
             if let pid = front {
                 let properties: [String: Any] = [
                     kIOPMAssertionTypeKey: kIOPMAssertionTypePreventUserIdleDisplaySleep,
-                    kIOPMAssertionNameKey: "Spent Day e2e: keep the user present",
+                    kIOPMAssertionNameKey: "Dwell e2e: keep the user present",
                     "AssertionOnBehalfOfPID": NSNumber(value: pid),
                 ]
                 var id: IOPMAssertionID = 0

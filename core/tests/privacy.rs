@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use spentday_core::{Activity, Platform, SpentDay, WebPage};
+use dwell_core::{Activity, Platform, Dwell, WebPage};
 
 /// Every secret the inputs below carry. None may reach the database.
 const SECRETS: &[&str] = &["secret-path", "secret-query", "secret-fragment", "Secret Title"];
@@ -38,7 +38,7 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
 fn urls_and_titles_never_reach_the_database() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("m.db").to_string_lossy().into_owned();
-    let m = SpentDay::open(path.clone(), "box".into(), Platform::Linux).unwrap();
+    let m = Dwell::open(path.clone(), "box".into(), Platform::Linux).unwrap();
     let now_ms = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -130,7 +130,7 @@ fn the_database_and_its_directory_are_private_whatever_the_umask() {
     let set = |path: &std::path::Path, mode: u32| {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
     };
-    let write = |m: &SpentDay| {
+    let write = |m: &Dwell| {
         m.heartbeat(
             1_000,
             Some(Activity {
@@ -144,12 +144,12 @@ fn the_database_and_its_directory_are_private_whatever_the_umask() {
 
     // A fresh install in a directory that does not exist yet.
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("data").join("spentday");
-    let db = dir.join("spentday.db");
-    let m = SpentDay::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
+    let dir = root.path().join("data").join("dwell");
+    let db = dir.join("dwell.db");
+    let m = Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
     write(&m);
     assert_eq!(mode(&dir), 0o700);
-    for file in ["spentday.db", "spentday.db-wal", "spentday.db-shm"] {
+    for file in ["dwell.db", "dwell.db-wal", "dwell.db-shm"] {
         assert_eq!(mode(&dir.join(file)), 0o600, "{file}");
     }
     drop(m);
@@ -157,22 +157,22 @@ fn the_database_and_its_directory_are_private_whatever_the_umask() {
     // Files from an install made under umask 022 are tightened. The folder
     // already exists, so it is the user's to choose and stays as it is.
     set(&dir, 0o755);
-    for file in ["spentday.db", "spentday.db-wal", "spentday.db-shm"] {
+    for file in ["dwell.db", "dwell.db-wal", "dwell.db-shm"] {
         if dir.join(file).exists() {
             set(&dir.join(file), 0o644);
         }
     }
-    let m = SpentDay::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
+    let m = Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
     write(&m);
     assert_eq!(mode(&dir), 0o755);
-    for file in ["spentday.db", "spentday.db-wal", "spentday.db-shm"] {
+    for file in ["dwell.db", "dwell.db-wal", "dwell.db-shm"] {
         assert_eq!(mode(&dir.join(file)), 0o600, "{file}");
     }
     drop(m);
 
     // Tools that only read another app's database tighten its files too.
     set(&db, 0o644);
-    drop(SpentDay::open_existing(&db.to_string_lossy()).unwrap());
+    drop(Dwell::open_existing(&db.to_string_lossy()).unwrap());
     assert_eq!(mode(&db), 0o600);
 }
 
@@ -187,8 +187,8 @@ fn a_database_in_a_shared_directory_leaves_the_directory_alone() {
         return;
     }
     let before = std::fs::metadata(tmp).unwrap().permissions().mode();
-    let db = tmp.join(format!("spentday-privacy-{}.db", std::process::id()));
-    let m = SpentDay::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux);
+    let db = tmp.join(format!("dwell-privacy-{}.db", std::process::id()));
+    let m = Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux);
     let mode = std::fs::metadata(&db).map(|m| m.permissions().mode() & 0o777);
     drop(m);
     for suffix in ["", "-wal", "-shm"] {
@@ -213,10 +213,10 @@ fn a_database_from_an_early_build_is_refused_clearly() {
     .unwrap();
     drop(conn);
     let path = path.to_string_lossy().into_owned();
-    let Err(e) = SpentDay::open(path.clone(), "box".into(), Platform::Linux) else {
+    let Err(e) = Dwell::open(path.clone(), "box".into(), Platform::Linux) else {
         panic!("an early database opened");
     };
-    assert!(matches!(&e, spentday_core::SpentDayError::OldDatabase { path: refused } if *refused == path), "{e:?}");
+    assert!(matches!(&e, dwell_core::DwellError::OldDatabase { path: refused } if *refused == path), "{e:?}");
     assert!(e.to_string().contains("early test build"), "{e}");
 }
 
@@ -234,12 +234,12 @@ fn only_folders_the_core_creates_become_private() {
     let before = mode(&projects);
 
     let beside = projects.join("x.db");
-    drop(SpentDay::open(beside.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(Dwell::open(beside.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
     assert_eq!(mode(&projects), before);
     assert_eq!(mode(&beside) & 0o777, 0o600);
 
     let nested = projects.join("a").join("b").join("x.db");
-    drop(SpentDay::open(nested.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(Dwell::open(nested.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
     assert_eq!(mode(&projects), before);
     assert_eq!(mode(&projects.join("a")) & 0o777, 0o700);
     assert_eq!(mode(&projects.join("a").join("b")) & 0o777, 0o700);
@@ -252,16 +252,16 @@ fn only_folders_the_core_creates_become_private() {
 fn a_symlinked_database_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real.db");
-    drop(SpentDay::open(real.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(Dwell::open(real.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
     let link = dir.path().join("link.db");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let link = link.to_string_lossy().into_owned();
     for opened in [
-        SpentDay::open(link.clone(), "box".into(), Platform::Linux).err(),
-        SpentDay::open_existing(&link).err(),
+        Dwell::open(link.clone(), "box".into(), Platform::Linux).err(),
+        Dwell::open_existing(&link).err(),
     ] {
         match opened {
-            Some(spentday_core::SpentDayError::Storage(why)) => assert!(why.contains("symlink"), "{why}"),
+            Some(dwell_core::DwellError::Storage(why)) => assert!(why.contains("symlink"), "{why}"),
             other => panic!("expected a Storage error, got {other:?}"),
         }
     }
@@ -274,13 +274,13 @@ fn a_file_uri_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let uri = format!("file:{}", dir.path().join("x.db").display());
     for uri in [uri.clone(), uri.replace("file:", "FILE:"), "file::memory:".to_owned()] {
-        match SpentDay::open(uri.clone(), "box".into(), Platform::Linux) {
-            Err(spentday_core::SpentDayError::Storage(why)) => assert!(why.contains("file: URIs"), "{why}"),
+        match Dwell::open(uri.clone(), "box".into(), Platform::Linux) {
+            Err(dwell_core::DwellError::Storage(why)) => assert!(why.contains("file: URIs"), "{why}"),
             other => panic!("{uri}: expected a Storage error, got {:?}", other.err()),
         }
     }
     assert!(!dir.path().join("x.db").exists());
-    assert!(SpentDay::open(":memory:".into(), "box".into(), Platform::Linux).is_ok());
+    assert!(Dwell::open(":memory:".into(), "box".into(), Platform::Linux).is_ok());
 }
 
 /// `..` in the path must not fool the created-folder rule: `existing/new/..`
@@ -295,7 +295,7 @@ fn dot_dot_in_the_path_leaves_the_existing_folder_alone() {
     std::fs::create_dir(&existing).unwrap();
     std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o775)).unwrap();
     let db = existing.join("new").join("..").join("x.db");
-    drop(SpentDay::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
     assert_eq!(mode(&existing), 0o775);
     assert_eq!(mode(&existing.join("new")), 0o700);
     assert_eq!(mode(&existing.join("x.db")) & 0o777, 0o600);
@@ -308,7 +308,7 @@ fn a_symlinked_sidecar_is_refused_and_its_target_left_alone() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("x.db");
-    drop(SpentDay::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
     let victim = dir.path().join("victim");
     std::fs::write(&victim, "not the database").unwrap();
     std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -316,8 +316,8 @@ fn a_symlinked_sidecar_is_refused_and_its_target_left_alone() {
         let planted = dir.path().join(sidecar);
         let _ = std::fs::remove_file(&planted);
         std::os::unix::fs::symlink(&victim, &planted).unwrap();
-        match SpentDay::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux) {
-            Err(spentday_core::SpentDayError::Storage(why)) => assert!(why.contains("symlink"), "{why}"),
+        match Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux) {
+            Err(dwell_core::DwellError::Storage(why)) => assert!(why.contains("symlink"), "{why}"),
             other => panic!("{sidecar}: expected a Storage error, got {:?}", other.err()),
         }
         std::fs::remove_file(&planted).unwrap();
@@ -336,7 +336,7 @@ fn a_symlinked_folder_still_works() {
     std::fs::create_dir(&real).unwrap();
     let link = root.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let m = SpentDay::open(link.join("x.db").to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
+    let m = Dwell::open(link.join("x.db").to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
     m.heartbeat(
         1_000,
         Some(Activity {
@@ -372,7 +372,7 @@ fn a_symlinked_folder_with_a_non_utf8_name_opens_the_same_file() {
     }
     let link = root.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let m = SpentDay::open(link.join("x.db").to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
+    let m = Dwell::open(link.join("x.db").to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
     m.heartbeat(
         1_000,
         Some(Activity {
@@ -403,21 +403,21 @@ fn an_unreadable_database_of_ours_is_refused_with_a_command_that_fixes_it() {
     let dir = root.path().join("Application Support").join("it's here");
     let db = dir.join("x.db");
     let path = db.to_string_lossy().into_owned();
-    drop(SpentDay::open(path.clone(), "box".into(), Platform::Linux).unwrap());
+    drop(Dwell::open(path.clone(), "box".into(), Platform::Linux).unwrap());
     for mode in [0o200, 0o000] {
         std::fs::set_permissions(&db, std::fs::Permissions::from_mode(mode)).unwrap();
         if std::fs::File::open(&db).is_ok() {
             eprintln!("skipped: this user can read a {mode:o} file, as root can");
             return;
         }
-        let e = SpentDay::open(path.clone(), "box".into(), Platform::Linux).err().unwrap().to_string();
+        let e = Dwell::open(path.clone(), "box".into(), Platform::Linux).err().unwrap().to_string();
         assert_eq!(e.matches("x.db").count(), 1, "names the file once: {e}");
         assert_eq!(std::fs::metadata(&db).unwrap().permissions().mode() & 0o777, mode, "{mode:o}");
         let command = e.split("Run ").nth(1).and_then(|rest| rest.split(", then try again").next()).unwrap();
         let ran = std::process::Command::new("sh").arg("-c").arg(command).status().unwrap();
         assert!(ran.success(), "{command}");
         assert_eq!(std::fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600, "{command}");
-        drop(SpentDay::open(path.clone(), "box".into(), Platform::Linux).unwrap());
+        drop(Dwell::open(path.clone(), "box".into(), Platform::Linux).unwrap());
     }
 }
 
@@ -433,7 +433,7 @@ fn a_symlink_swapped_in_at_a_sidecar_keeps_its_target_mode() {
     let dir = root.path().join("data");
     let db = dir.join("x.db");
     let path = db.to_string_lossy().into_owned();
-    drop(SpentDay::open(path.clone(), "box".into(), Platform::Linux).unwrap());
+    drop(Dwell::open(path.clone(), "box".into(), Platform::Linux).unwrap());
     let victim = root.path().join("victim");
     std::fs::write(&victim, "keep").unwrap();
     std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -462,7 +462,7 @@ fn a_symlink_swapped_in_at_a_sidecar_keeps_its_target_mode() {
         })
     };
     for _ in 0..3000 {
-        drop(SpentDay::open(path.clone(), "box".into(), Platform::Linux));
+        drop(Dwell::open(path.clone(), "box".into(), Platform::Linux));
     }
     stop.store(true, Ordering::Relaxed);
     attacker.join().unwrap();

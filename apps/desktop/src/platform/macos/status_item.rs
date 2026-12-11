@@ -17,7 +17,7 @@ pub struct Ivars {
 }
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "SpentDayStatusTarget"]
+    #[name = "DwellStatusTarget"]
     #[thread_kind = MainThreadOnly]
     #[ivars = Ivars]
     struct Target;
@@ -46,7 +46,7 @@ pub fn install(on_click: Box<dyn Fn([f64; 4])>) {
     if let Some(button) = item.button(mtm) {
         if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str("hourglass"),
-            Some(&NSString::from_str("Spent Day")),
+            Some(&NSString::from_str("Dwell")),
         ) {
             image.setTemplate(true);
             button.setImage(Some(&image));

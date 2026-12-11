@@ -2,18 +2,18 @@ use super::{
     browser::{self, BrowserPages, BrowserTab},
     front::FrontApp,
 };
-use spentday_core::{Activity, SpentDay, SpentDayError, WebPage};
+use dwell_core::{Activity, Dwell, DwellError, WebPage};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 pub struct Recorder {
-    core: Arc<SpentDay>,
+    core: Arc<Dwell>,
     browsers: BrowserPages,
     activation: u64,
     last_tabs: HashMap<String, BrowserTab>,
 }
 impl Recorder {
-    pub fn new(core: Arc<SpentDay>, browsers: BrowserPages) -> Self {
+    pub fn new(core: Arc<Dwell>, browsers: BrowserPages) -> Self {
         Self {
             core,
             browsers,
@@ -29,7 +29,7 @@ impl Recorder {
         front: Option<FrontApp>,
         now: i64,
         safari: bool,
-    ) -> Result<(), SpentDayError> {
+    ) -> Result<(), DwellError> {
         let Some(front) = front else {
             return self.core.heartbeat(now, None);
         };

@@ -5,8 +5,8 @@ use crate::ui::dash::{Dash, Overlay};
 use crate::ui::fatal::Fatal;
 use crate::ui::panel::{Panel, PanelRow};
 use crate::ui::settings::{Autostart, Prefs};
+use dwell_core::{SyncConfig, SyncReport};
 use rune::TextEdit;
-use spentday_core::{SyncConfig, SyncReport};
 
 pub const CODE: &str = "7KQ2-M3XP-R2D9-WF4H-B8TN-C6JV-Q1ZE-HY5G-4MRA-T0VD-9XKP-E3NW-J7FB-2QHS";
 
@@ -118,9 +118,9 @@ pub fn panel_syncing(s: &mut Panel) {
 
 pub fn db_error(s: &mut Fatal) {
     s.title = "Cannot open the database".into();
-    s.body = "Spent Day couldn't read its database. The database file could not be opened.".into();
+    s.body = "Dwell couldn't read its database. The database file could not be opened.".into();
 }
 pub fn track_error(s: &mut Fatal) {
-    s.title = "Spent Day can't track apps".into();
+    s.title = "Dwell can't track apps".into();
     s.body = "No supported desktop session was found.".into();
 }

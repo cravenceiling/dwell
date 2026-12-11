@@ -8,8 +8,8 @@ install_root="${CARGO_INSTALL_ROOT:-/opt/cargo-deb}"
 export PATH="$install_root/bin:$PATH"
 cargo install cargo-deb --version 3.8.0 --locked --root "$install_root"
 mkdir -p ../../dist ../../packaging/linux/build
-sed 's|^ExecStart=.*|ExecStart=/usr/bin/spentday --background|' linux/data/spentday.service \
-    > ../../packaging/linux/build/spentday.service
+sed 's|^ExecStart=.*|ExecStart=/usr/bin/dwell --background|' linux/data/dwell.service \
+    > ../../packaging/linux/build/dwell.service
 cargo deb --locked --output ../../dist/
 dpkg-deb --info ../../dist/*.deb
 dpkg-deb --contents ../../dist/*.deb

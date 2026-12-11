@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
-	<string>SpentDay</string>
+	<string>Dwell</string>
 	<key>CFBundleIdentifier</key>
-	<string>day.spent.SpentDay</string>
+	<string>dev.cravenceiling.Dwell</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Spent Day</string>
+	<string>Dwell</string>
 	<key>CFBundleDisplayName</key>
-	<string>Spent Day</string>
+	<string>Dwell</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -27,10 +27,10 @@
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Spent Day reads the address of the front tab and keeps only the site's domain, such as youtube.com. It also checks whether the window is private, and records no site for private windows. It never reads page titles or other tabs. Safari can't say whether a window is private, so Safari sites stay off unless you turn them on.</string>
+	<string>Dwell reads the address of the front tab and keeps only the site's domain, such as youtube.com. It also checks whether the window is private, and records no site for private windows. It never reads page titles or other tabs. Safari can't say whether a window is private, so Safari sites stay off unless you turn them on.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Spent Day is open source under the MIT license.</string>
+	<string>Dwell is open source under the MIT license.</string>
 </dict>
 </plist>

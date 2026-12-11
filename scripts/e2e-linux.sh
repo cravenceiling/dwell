@@ -1,20 +1,20 @@
 #!/bin/sh
-# The Linux half of scripts/e2e-cross-device.sh. Runs inside the spentday-linux-dev container
+# The Linux half of scripts/e2e-cross-device.sh. Runs inside the dwell-linux-dev container
 # (apps/desktop/linux/Dockerfile.dev), one step per `docker exec`:
 #
-#   e2e-linux.sh build                   builds the app and spentday-cli
+#   e2e-linux.sh build                   builds the app and dwell-cli
 #   e2e-linux.sh desktop                 starts Xvfb, openbox and a session bus
-#   e2e-linux.sh start [--fresh]         runs `spentday --background` on $DB until it tracks
+#   e2e-linux.sh start [--fresh]         runs `dwell --background` on $DB until it tracks
 #   e2e-linux.sh stop                    stops it with SIGTERM, which flushes the open span
 #   e2e-linux.sh focus                   switches focus between two xterms
-#   e2e-linux.sh cli ARGS...             runs spentday-cli
+#   e2e-linux.sh cli ARGS...             runs dwell-cli
 #   e2e-linux.sh shot PNG                screenshots the dashboard
 set -eu
 state=/tmp/e2e
 db=$state/linux.db
 target="${CARGO_TARGET_DIR:-/target}"
-spentday="$target/debug/spentday"
-cli="$target/debug/spentday-cli"
+dwell="$target/debug/dwell"
+cli="$target/debug/dwell-cli"
 mkdir -p "$state"
 [ -f "$state/env" ] && . "$state/env"
 export LANG=C.UTF-8
@@ -37,8 +37,8 @@ stop() {
 case "$1" in
 build)
   (cd /src/apps/desktop && cargo build --quiet --locked)
-  (cd /src && cargo build --quiet --locked -p spentday-cli)
-  ls -l "$spentday" "$cli"
+  (cd /src && cargo build --quiet --locked -p dwell-cli)
+  ls -l "$dwell" "$cli"
   ;;
 desktop)
   daemon xvfb Xvfb :99 -screen 0 1100x1000x24
@@ -51,24 +51,24 @@ desktop)
   ;;
 start)
   [ "${2:-}" = --fresh ] && rm -f "$db" "$db-wal" "$db-shm"
-  alive spentday && fail "spentday is already running"
-  SPENTDAY_DB="$db" daemon spentday "$spentday" --background
-  for _ in $(seq 100); do grep -q "tracking with" "$state/spentday.log" && break; sleep 0.2; done
-  grep -q "tracking with" "$state/spentday.log" || { cat "$state/spentday.log"; fail "spentday did not start tracking"; }
+  alive dwell && fail "dwell is already running"
+  DWELL_DB="$db" daemon dwell "$dwell" --background
+  for _ in $(seq 100); do grep -q "tracking with" "$state/dwell.log" && break; sleep 0.2; done
+  grep -q "tracking with" "$state/dwell.log" || { cat "$state/dwell.log"; fail "dwell did not start tracking"; }
   ;;
 stop)
-  stop spentday
+  stop dwell
   ;;
 focus)
-  daemon xterm-a xterm -class SpentDayA -T "spentday window A" -e sleep 600
-  daemon xterm-b xterm -class SpentDayB -T "spentday window B" -e sleep 600
-  xdotool search --sync --class SpentDayA >/dev/null
-  xdotool search --sync --class SpentDayB >/dev/null
+  daemon xterm-a xterm -class DwellA -T "dwell window A" -e sleep 600
+  daemon xterm-b xterm -class DwellB -T "dwell window B" -e sleep 600
+  xdotool search --sync --class DwellA >/dev/null
+  xdotool search --sync --class DwellB >/dev/null
   for i in 1 2 3; do
     # Pointer motion is the input that keeps the idle monitor from counting the user as away.
     xdotool mousemove $((100 + i)) 100
-    xdotool search --class SpentDayA windowactivate --sync; sleep 5
-    xdotool search --class SpentDayB windowactivate --sync; sleep 5
+    xdotool search --class DwellA windowactivate --sync; sleep 5
+    xdotool search --class DwellB windowactivate --sync; sleep 5
   done
   stop xterm-a
   stop xterm-b
@@ -78,8 +78,8 @@ cli)
   "$cli" "$@"
   ;;
 shot)
-  SPENTDAY_DB="$db" daemon window "$spentday"
-  xdotool search --sync --onlyvisible --all --pid "$(cat "$state/window.pid")" --name '^Spent Day$' >/dev/null
+  DWELL_DB="$db" daemon window "$dwell"
+  xdotool search --sync --onlyvisible --all --pid "$(cat "$state/window.pid")" --name '^Dwell$' >/dev/null
   sleep 3
   import -window root "$2"
   xdotool key ctrl+w

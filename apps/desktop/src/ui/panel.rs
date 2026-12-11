@@ -5,8 +5,8 @@ use crate::palette::{Palette, TileStyle};
 use crate::platform;
 use crate::sync::{self, SyncView, Trigger};
 use crate::ui::{bg, font, kit, settings};
+use dwell_core::{AppUsage, DayDetail, SummaryQuery};
 use rune::{Color, Cx, El, ImageCache, Key, KeyEvent, Tx, col, el, row, text};
-use spentday_core::{AppUsage, DayDetail, SummaryQuery};
 use std::sync::Arc;
 
 pub const SIZE: (f32, f32) = (264.0, 350.0);
@@ -309,7 +309,7 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
                 )
                 .child(el().w_full().h(1.0).my(4.0).fill(k.c.border_weak))
                 .child(
-                    menu("Quit Spent Day")
+                    menu("Quit Dwell")
                         .key("panel-quit")
                         .on_press_tx(|_: &mut Panel, tx| tx.quit()),
                 ),

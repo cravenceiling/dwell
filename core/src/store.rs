@@ -1,4 +1,4 @@
-//! SQLite storage. One connection per `SpentDay`, guarded by its mutex. Other
+//! SQLite storage. One connection per `Dwell`, guarded by its mutex. Other
 //! handles may have the same file open.
 
 use std::collections::HashSet;
@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{DeviceInfo, SpentDayError, Millis, Platform};
+use crate::{DeviceInfo, DwellError, Millis, Platform};
 
 /// One row of the `spans` table. Rust-only: the CLI and the sync wire format use it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,13 +125,13 @@ fn hint_from_row(row: &Row) -> rusqlite::Result<Hint> {
     })
 }
 
-impl From<rusqlite::Error> for SpentDayError {
+impl From<rusqlite::Error> for DwellError {
     fn from(e: rusqlite::Error) -> Self {
-        SpentDayError::Storage(e.to_string())
+        DwellError::Storage(e.to_string())
     }
 }
 
-type Result<T> = std::result::Result<T, SpentDayError>;
+type Result<T> = std::result::Result<T, DwellError>;
 
 impl Store {
     /// Opens the database, creating it when `create` is set. Fails when the
@@ -149,8 +149,8 @@ impl Store {
         }
         let real = make_private(path, create).map_err(|e| match unreadable(&e) {
             // It already names the file, in the command that fixes it.
-            Some(unreadable) => SpentDayError::Storage(unreadable.to_string()),
-            None => SpentDayError::Storage(format!("cannot make {path} private: {e}")),
+            Some(unreadable) => DwellError::Storage(unreadable.to_string()),
+            None => DwellError::Storage(format!("cannot make {path} private: {e}")),
         })?;
         let mut conn = Connection::open_with_flags(&real, flags)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -176,8 +176,8 @@ impl Store {
                 id
             }
             None => {
-                return Err(SpentDayError::Storage(format!(
-                    "{path} has no Spent Day device yet"
+                return Err(DwellError::Storage(format!(
+                    "{path} has no Dwell device yet"
                 )));
             }
         };
@@ -577,7 +577,7 @@ struct Unreadable(std::path::PathBuf);
 impl std::fmt::Display for Unreadable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let quoted = self.0.to_string_lossy().replace('\'', "'\\''");
-        write!(f, "Spent Day can't read one of its database files. Run chmod 600 '{quoted}', then try again.")
+        write!(f, "Dwell can't read one of its database files. Run chmod 600 '{quoted}', then try again.")
     }
 }
 
@@ -749,12 +749,12 @@ fn migrate(conn: &mut Connection, path: &str) -> Result<()> {
         |r| r.get(0),
     )?;
     if early > 0 {
-        return Err(SpentDayError::OldDatabase { path: path.to_owned() });
+        return Err(DwellError::OldDatabase { path: path.to_owned() });
     }
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let version = version as usize;
     if version > MIGRATIONS.len() {
-        return Err(SpentDayError::Storage(format!(
+        return Err(DwellError::Storage(format!(
             "database schema v{version} is newer than this build (v{})",
             MIGRATIONS.len()
         )));

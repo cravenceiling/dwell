@@ -3,7 +3,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use spentday_core::{Activity, Platform, SpentDay};
+use dwell_core::{Activity, Platform, Dwell};
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -20,8 +20,8 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-fn listening(dir: &tempfile::TempDir, name: &str) -> (Arc<SpentDay>, u16) {
-    let m = SpentDay::open(
+fn listening(dir: &tempfile::TempDir, name: &str) -> (Arc<Dwell>, u16) {
+    let m = Dwell::open(
         dir.path().join("m.db").to_string_lossy().into_owned(),
         name.into(),
         Platform::Linux,

@@ -21,7 +21,7 @@ mod ui;
 use app::{Launch, Opts};
 use std::process::ExitCode;
 
-/// Spent Day's own flags; everything else is Rune's (`--snap`, `--scene`, `--window`, ...).
+/// Dwell's own flags; everything else is Rune's (`--snap`, `--scene`, `--window`, ...).
 fn parse(argv: impl IntoIterator<Item = String>) -> Opts {
     let mut opts = Opts {
         launch: Launch::Default,
@@ -61,11 +61,14 @@ fn main() -> ExitCode {
             }
         };
     }
-    #[cfg(target_os = "linux")]
     if std::env::args().any(|arg| arg == "--enable-autostart") {
         return match platform::set_autostart(true) {
-            Ok(_) => {
-                println!("Spent Day will start at login. Settings > Launch at login turns it off.");
+            Ok(Some(note)) => {
+                println!("{note}");
+                ExitCode::SUCCESS
+            }
+            Ok(None) => {
+                println!("Dwell will start at login. Settings > Launch at login turns it off.");
                 ExitCode::SUCCESS
             }
             Err(error) => {

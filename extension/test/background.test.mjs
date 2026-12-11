@@ -1,4 +1,4 @@
-// Runs background.js against a fake browser and checks what it posts to the Spent Day app.
+// Runs background.js against a fake browser and checks what it posts to the Dwell app.
 // node --test extension/test
 
 import { test } from "node:test";
@@ -51,7 +51,7 @@ async function posts({ win = NORMAL, tab, navigator = CHROME, browserInfo, then 
 }
 
 test("an http(s) tab reports its origin only, never its path, query, fragment or title", async () => {
-  const tab = { url: "https://github.com/spentday/secret-path?q=secret-query#secret-fragment", title: "Secret Title" };
+  const tab = { url: "https://github.com/dwell/secret-path?q=secret-query#secret-fragment", title: "Secret Title" };
   assert.deepEqual(await posts({ tab }), [{ url: ENDPOINT, body: { browser: "chrome", url: "https://github.com" } }]);
   assert.deepEqual(await posts({ tab: { url: "http://127.0.0.1:8000/alpha.html", title: "Alpha" } }), [
     { url: ENDPOINT, body: { browser: "chrome", url: "http://127.0.0.1:8000" } },
@@ -123,7 +123,7 @@ test("focus leaving before any report sends nothing", async () => {
   assert.deepEqual(sent, []);
 });
 
-const PAGE = { url: "https://github.com/spentday?tab=1", title: "GitHub" };
+const PAGE = { url: "https://github.com/dwell?tab=1", title: "GitHub" };
 // What the app hears for PAGE.
 const SENT = { browser: "chrome", url: "https://github.com" };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));

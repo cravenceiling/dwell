@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::store::Span;
-use crate::{SpentDayError, Platform};
+use crate::{DwellError, Platform};
 
 pub const PUSH_BATCH_SPANS: usize = 2000;
 /// Plaintext budget for one pushed batch. Sealed and base64-encoded it stays
@@ -23,7 +23,7 @@ pub const PULL_PAGE: usize = 200;
 /// a pushed batch is at most 8 MiB, so no page reaches this.
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
-type Result<T> = std::result::Result<T, SpentDayError>;
+type Result<T> = std::result::Result<T, DwellError>;
 
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const SECRET_LEN: usize = 32;
@@ -67,11 +67,11 @@ pub fn decode_code(code: &str) -> Result<[u8; SECRET_LEN]> {
         let value = CROCKFORD
             .iter()
             .position(|&s| s as char == c)
-            .ok_or(SpentDayError::InvalidSyncCode)?;
+            .ok_or(DwellError::InvalidSyncCode)?;
         bits.extend((0..5).rev().map(|i| ((value >> i) & 1) as u8));
     }
     if bits.len() != CODE_SYMBOLS * 5 {
-        return Err(SpentDayError::InvalidSyncCode);
+        return Err(DwellError::InvalidSyncCode);
     }
     let mut secret = [0u8; SECRET_LEN];
     for (i, byte) in secret.iter_mut().enumerate() {
@@ -84,7 +84,7 @@ pub fn decode_code(code: &str) -> Result<[u8; SECRET_LEN]> {
         .copied()
         .eq(check_bits(&secret))
     {
-        return Err(SpentDayError::InvalidSyncCode);
+        return Err(DwellError::InvalidSyncCode);
     }
     Ok(secret)
 }
@@ -109,6 +109,7 @@ pub struct Keys {
 impl Keys {
     pub fn derive(code: &str) -> Result<Keys> {
         let secret = decode_code(code)?;
+        // This wire constant keeps sync keys compatible with the old name.
         let hk = Hkdf::<Sha256>::new(Some(b"spentday-sync-v1"), &secret);
         let expand = |info: &[u8], out: &mut [u8]| {
             hk.expand(info, out).expect("HKDF output length is valid")
@@ -161,10 +162,10 @@ impl Keys {
             .decode(&envelope.nonce)
             .ok()
             .and_then(|n| n.try_into().ok())
-            .ok_or(SpentDayError::Decrypt)?;
+            .ok_or(DwellError::Decrypt)?;
         let ciphertext = B64
             .decode(&envelope.ciphertext)
-            .map_err(|_| SpentDayError::Decrypt)?;
+            .map_err(|_| DwellError::Decrypt)?;
         let aad = self.aad(&envelope.device_id);
         let plaintext = self
             .cipher()
@@ -175,10 +176,10 @@ impl Keys {
                     aad: &aad,
                 },
             )
-            .map_err(|_| SpentDayError::Decrypt)?;
-        let batch: Batch = serde_json::from_slice(&plaintext).map_err(|_| SpentDayError::Decrypt)?;
+            .map_err(|_| DwellError::Decrypt)?;
+        let batch: Batch = serde_json::from_slice(&plaintext).map_err(|_| DwellError::Decrypt)?;
         if batch.device.id != envelope.device_id {
-            return Err(SpentDayError::Decrypt);
+            return Err(DwellError::Decrypt);
         }
         Ok(batch)
     }
@@ -252,7 +253,7 @@ pub struct Page {
 /// plain http goes: `10.0.0.1.` reads as the address 10.0.0.1, and plain
 /// `http://localhost` becomes `http://127.0.0.1`.
 pub fn check_server_url(server_url: &str) -> Result<String> {
-    let invalid = |why: String| Err(SpentDayError::InvalidArgument(why));
+    let invalid = |why: String| Err(DwellError::InvalidArgument(why));
     let Ok(mut parsed) = url::Url::parse(server_url) else {
         return invalid(format!("{server_url} is not a URL. It should look like https://sync.example.com."));
     };
@@ -341,7 +342,7 @@ impl Client {
     fn read<T: serde::de::DeserializeOwned>(
         response: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<T> {
-        let mut response = response.map_err(|e| SpentDayError::Network(e.to_string()))?;
+        let mut response = response.map_err(|e| DwellError::Network(e.to_string()))?;
         let status = response.status().as_u16();
         if (300..400).contains(&status) {
             let to = response
@@ -350,10 +351,10 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("another address")
                 .to_owned();
-            return Err(SpentDayError::Server {
+            return Err(DwellError::Server {
                 status,
                 message: format!(
-                    "the server redirects to {to}. Spent Day does not follow redirects, so enter the address of the sync server itself."
+                    "the server redirects to {to}. Dwell does not follow redirects, so enter the address of the sync server itself."
                 ),
             });
         }
@@ -362,15 +363,15 @@ impl Client {
             .with_config()
             .limit(MAX_RESPONSE_BYTES)
             .read_to_string()
-            .map_err(|e| SpentDayError::Network(e.to_string()))?;
+            .map_err(|e| DwellError::Network(e.to_string()))?;
         if !(200..300).contains(&status) {
-            return Err(SpentDayError::Server {
+            return Err(DwellError::Server {
                 status,
                 message: body,
             });
         }
         serde_json::from_str(&body)
-            .map_err(|e| SpentDayError::Network(format!("bad response from server: {e}")))
+            .map_err(|e| DwellError::Network(format!("bad response from server: {e}")))
     }
 
     pub fn push(&self, batch: &Batch) -> Result<()> {
@@ -401,7 +402,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{SpentDay, SyncConfig};
+    use crate::{Dwell, SyncConfig};
 
     #[test]
     fn code_round_trips_and_tolerates_typing() {
@@ -426,15 +427,15 @@ mod tests {
         let typo = code.replacen("W3G", "W3H", 1);
         assert!(matches!(
             decode_code(&typo),
-            Err(SpentDayError::InvalidSyncCode)
+            Err(DwellError::InvalidSyncCode)
         ));
         assert!(matches!(
             decode_code(&code[..code.len() - 1]),
-            Err(SpentDayError::InvalidSyncCode)
+            Err(DwellError::InvalidSyncCode)
         ));
         assert!(matches!(
             decode_code("hello"),
-            Err(SpentDayError::InvalidSyncCode)
+            Err(DwellError::InvalidSyncCode)
         ));
     }
 
@@ -452,16 +453,16 @@ mod tests {
         };
         let sealed = a.seal("d1", &batch);
         assert_eq!(a.open(&sealed).unwrap().device.id, "d1");
-        assert!(matches!(b.open(&sealed), Err(SpentDayError::Decrypt)));
+        assert!(matches!(b.open(&sealed), Err(DwellError::Decrypt)));
         let relabelled = Envelope {
             device_id: "d2".into(),
             ..sealed
         };
-        assert!(matches!(a.open(&relabelled), Err(SpentDayError::Decrypt)));
+        assert!(matches!(a.open(&relabelled), Err(DwellError::Decrypt)));
     }
 
     fn start_server(dir: &tempfile::TempDir) -> String {
-        let conn = spentday_server::open_db(&dir.path().join("server.db").to_string_lossy()).unwrap();
+        let conn = dwell_server::open_db(&dir.path().join("server.db").to_string_lossy()).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -471,7 +472,7 @@ mod tests {
                 .build()
                 .unwrap();
             rt.block_on(async move {
-                spentday_server::serve(tokio::net::TcpListener::from_std(listener).unwrap(), conn)
+                dwell_server::serve(tokio::net::TcpListener::from_std(listener).unwrap(), conn)
                     .await
                     .unwrap();
             });
@@ -509,7 +510,7 @@ mod tests {
             },
         );
         match intruder.push(&batch("d2")) {
-            Err(SpentDayError::Server { status, message }) => assert_eq!(
+            Err(DwellError::Server { status, message }) => assert_eq!(
                 (status, message.as_str()),
                 (401, "wrong token for this space")
             ),
@@ -517,7 +518,7 @@ mod tests {
         }
         assert!(matches!(
             intruder.pull(0),
-            Err(SpentDayError::Server { status: 401, .. })
+            Err(DwellError::Server { status: 401, .. })
         ));
 
         let wrong_key = Client::new(
@@ -532,7 +533,7 @@ mod tests {
         assert_eq!(page.batches.len(), 1);
         assert!(matches!(
             wrong_key.keys().open(&page.batches[0].envelope),
-            Err(SpentDayError::Decrypt)
+            Err(DwellError::Decrypt)
         ));
     }
 
@@ -550,8 +551,8 @@ mod tests {
         );
     }
 
-    fn device(dir: &tempfile::TempDir, file: &str, server: &str, code: &str) -> Arc<SpentDay> {
-        let m = SpentDay::open(
+    fn device(dir: &tempfile::TempDir, file: &str, server: &str, code: &str) -> Arc<Dwell> {
+        let m = Dwell::open(
             dir.path().join(file).to_string_lossy().into_owned(),
             file.into(),
             Platform::Linux,
@@ -689,7 +690,7 @@ mod tests {
             "http://",
         ] {
             assert!(
-                matches!(check_server_url(bad), Err(SpentDayError::InvalidArgument(_))),
+                matches!(check_server_url(bad), Err(DwellError::InvalidArgument(_))),
                 "{bad}"
             );
         }
@@ -706,11 +707,11 @@ mod tests {
             "https://localhost:8787"
         );
         assert_eq!(
-            check_server_url("HTTPS://Sync.Example.com/spentday/").unwrap(),
-            "https://sync.example.com/spentday"
+            check_server_url("HTTPS://Sync.Example.com/dwell/").unwrap(),
+            "https://sync.example.com/dwell"
         );
         let dir = tempfile::tempdir().unwrap();
-        let m = SpentDay::open(
+        let m = Dwell::open(
             dir.path().join("m.db").to_string_lossy().into_owned(),
             "box".into(),
             Platform::Linux,
@@ -723,7 +724,7 @@ mod tests {
             })
         };
         match m.set_sync_config(config("http://sync.example.com")) {
-            Err(SpentDayError::InvalidArgument(why)) => assert_eq!(
+            Err(DwellError::InvalidArgument(why)) => assert_eq!(
                 why,
                 "Use https:// for sync.example.com. Plain http:// only works for this device \
                  or a private network address."
@@ -836,7 +837,7 @@ mod tests {
         let client = Client::new(&server, Keys::derive(&code).unwrap());
         for result in [client.pull(0).map(|_| ()), client.push(&batch("d1"))] {
             match result {
-                Err(SpentDayError::Server { status: 302, message }) => {
+                Err(DwellError::Server { status: 302, message }) => {
                     assert!(message.contains("does not follow redirects"), "{message}")
                 }
                 other => panic!("expected the 302 as an error, got {:?}", other.err()),
@@ -845,7 +846,7 @@ mod tests {
         let m = device(&dir, "m.db", &server, &code);
         assert!(matches!(
             m.sync_now(),
-            Err(SpentDayError::Server { status: 302, .. })
+            Err(DwellError::Server { status: 302, .. })
         ));
         assert!(server_hits.load(std::sync::atomic::Ordering::SeqCst) >= 3);
         assert_eq!(target_hits.load(std::sync::atomic::Ordering::SeqCst), 0);

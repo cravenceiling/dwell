@@ -7,9 +7,9 @@ if [ "${1:-}" = --linux ]; then
   repo="$(cd "$here/../.." && pwd)"
   exec docker run --rm \
     -v "$repo:/src" \
-    -v spentday-desktop-target:/target \
-    -v spentday-desktop-cargo-registry:/usr/local/cargo/registry \
-    -v spentday-desktop-cargo-git:/usr/local/cargo/git \
+    -v dwell-desktop-target:/target \
+    -v dwell-desktop-cargo-registry:/usr/local/cargo/registry \
+    -v dwell-desktop-cargo-git:/usr/local/cargo/git \
     -e CARGO_TARGET_DIR=/target/unit6 \
     -w /src/apps/desktop rust:1-trixie bash -c '
       apt-get update -qq &&
@@ -24,11 +24,11 @@ case "$(uname -s)" in
 esac
 cd "$here"
 cargo build --locked
-spentday="${CARGO_TARGET_DIR:-$here/target}/debug/spentday"
+dwell="${CARGO_TARGET_DIR:-$here/target}/debug/dwell"
 shots="$here/screenshots/$os"
 mkdir -p "$shots"
 for window in dash panel fatal; do
-  scenes="$("$spentday" --demo --window "$window" --list-scenes)"
+  scenes="$("$dwell" --demo --window "$window" --list-scenes)"
   while IFS= read -r scene; do
     case "$scene" in
       panel) name=menu-demo ;;
@@ -36,8 +36,8 @@ for window in dash panel fatal; do
       settings-*|db-error|track-error) name="$scene-demo" ;;
       *) name="dashboard-$scene-demo" ;;
     esac
-    "$spentday" --demo --window "$window" --scene "$scene" --theme dark --snap "$shots/$name.png"
+    "$dwell" --demo --window "$window" --scene "$scene" --theme dark --snap "$shots/$name.png"
   done <<< "$scenes"
 done
-"$spentday" --demo --scene day --theme light --snap "$shots/dashboard-light-demo.png"
-"$spentday" --demo --scene day --theme dark --size 720x560 --snap "$shots/dashboard-small-demo.png"
+"$dwell" --demo --scene day --theme light --snap "$shots/dashboard-light-demo.png"
+"$dwell" --demo --scene day --theme dark --size 720x560 --snap "$shots/dashboard-small-demo.png"

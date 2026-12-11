@@ -61,7 +61,7 @@ mod tests {
         let seeds = Seeds::default();
         let caller = std::thread::current().id();
         let (tx, rx) = mpsc::channel();
-        let key = "spentday.unit1.nonexistent-app-684913";
+        let key = "dwell.unit1.nonexistent-app-684913";
         assert_eq!(
             seeds.get_or_spawn(key, &[], move || {
                 tx.send(std::thread::current().id()).unwrap();

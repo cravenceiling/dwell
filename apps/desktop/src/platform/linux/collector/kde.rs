@@ -9,7 +9,7 @@ use std::{env, fs};
 use zbus::blocking::{Connection, connection::Builder};
 
 /// The bundled KWin script (`kwin-script/`) calls `Report` on every focus change.
-/// KWin scripts cannot answer calls, so on startup Spent Day loads a one-shot script that reports
+/// KWin scripts cannot answer calls, so on startup Dwell loads a one-shot script that reports
 /// the window active right now. Reports from any connection but KWin's are turned down.
 pub struct Kde {
     _conn: Connection,
@@ -21,7 +21,7 @@ struct Sink {
     reported: Sender<()>,
 }
 
-#[zbus::interface(name = "day.spent.SpentDay.Focus")]
+#[zbus::interface(name = "dev.cravenceiling.Dwell.Focus")]
 impl Sink {
     async fn report(
         &self,
@@ -60,9 +60,9 @@ async fn from_kwin(conn: &zbus::Connection, header: &zbus::message::Header<'_>) 
 }
 
 /// KWin loads a script name once, so a restart unloads the previous run's script first.
-const REPORT_NOW_NAME: &str = "spentday-focus-now";
+const REPORT_NOW_NAME: &str = "dwell-focus-now";
 const REPORT_NOW: &str = r#"const window = workspace.activeWindow;
-callDBus("day.spent.SpentDay.Focus", "/day/spent/SpentDay/Focus", "day.spent.SpentDay.Focus", "Report",
+callDBus("dev.cravenceiling.Dwell.Focus", "/dev/cravenceiling/Dwell/Focus", "dev.cravenceiling.Dwell.Focus", "Report",
          window ? String(window.resourceClass) : "");
 "#;
 
@@ -74,7 +74,7 @@ impl Kde {
             .map(|b| b.method_timeout(dbus::TIMEOUT))
             .and_then(|b| {
                 b.serve_at(
-                    "/day/spent/SpentDay/Focus",
+                    "/dev/cravenceiling/Dwell/Focus",
                     Sink {
                         focused: focused.clone(),
                         reported,
@@ -86,7 +86,7 @@ impl Kde {
         take_focus_name(&conn)?;
         if let Err(e) = report_now(&conn, &report) {
             eprintln!(
-                "spentday: could not ask KWin for the active window, it is known at the next focus change: {e}"
+                "dwell: could not ask KWin for the active window, it is known at the next focus change: {e}"
             );
         }
         Ok(Kde {
@@ -104,7 +104,7 @@ fn report_now(conn: &Connection, report: &Receiver<()>) -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir);
     let dir = tempfile::Builder::new()
-        .prefix("spentday-")
+        .prefix("dwell-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(&base)
         .map_err(|e| format!("{}: {e}", base.display()))?;
@@ -152,7 +152,7 @@ mod tests {
     use std::path::Path;
     use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
-    /// Records what Spent Day asks of KWin's scripting service.
+    /// Records what Dwell asks of KWin's scripting service.
     #[derive(Default, Clone)]
     struct Calls(Arc<Mutex<Vec<String>>>);
 
@@ -192,7 +192,7 @@ mod tests {
             self.0.0.lock().unwrap().push("start".into());
             conn.call_method(
                 Some(FOCUS_NAME),
-                "/day/spent/SpentDay/Focus",
+                "/dev/cravenceiling/Dwell/Focus",
                 Some(FOCUS_NAME),
                 "Report",
                 &("org.kde.dolphin",),
@@ -207,7 +207,7 @@ mod tests {
     fn asks_kwin_for_the_active_window_on_start() {
         // Another user may have left a symlink at the old fixed path in the shared temp dir.
         let victim = tempfile::NamedTempFile::new().unwrap();
-        let trap = env::temp_dir().join("spentday-focus-now.js");
+        let trap = env::temp_dir().join("dwell-focus-now.js");
         let _ = fs::remove_file(&trap);
         std::os::unix::fs::symlink(victim.path(), &trap).unwrap();
 
@@ -231,10 +231,10 @@ mod tests {
         assert_eq!(
             *calls.0.lock().unwrap(),
             [
-                "unload spentday-focus-now",
-                "load spentday-focus-now reads_active=true private=true",
+                "unload dwell-focus-now",
+                "load dwell-focus-now reads_active=true private=true",
                 "start",
-                "unload spentday-focus-now"
+                "unload dwell-focus-now"
             ]
         );
         assert_eq!(
@@ -248,8 +248,13 @@ mod tests {
 
         // Any other process on the session bus is turned down.
         let other = Connection::session().unwrap();
-        let focus =
-            dbus::proxy(&other, FOCUS_NAME, "/day/spent/SpentDay/Focus", FOCUS_NAME).unwrap();
+        let focus = dbus::proxy(
+            &other,
+            FOCUS_NAME,
+            "/dev/cravenceiling/Dwell/Focus",
+            FOCUS_NAME,
+        )
+        .unwrap();
         let denied = focus
             .call::<_, _, ()>("Report", &("evil.app",))
             .unwrap_err();
@@ -261,7 +266,7 @@ mod tests {
             })
         );
 
-        // Nobody can take the name from a running Spent Day, and a second one does not start.
+        // Nobody can take the name from a running Dwell, and a second one does not start.
         let reply = other.request_name_with_flags(
             FOCUS_NAME,
             RequestNameFlags::ReplaceExisting | RequestNameFlags::DoNotQueue,

@@ -4,12 +4,12 @@ use sha2::{Digest, Sha256};
 
 use crate::store::{Span, Store, meta};
 use crate::web;
-use crate::{Activity, SpentDayError, Millis};
+use crate::{Activity, DwellError, Millis};
 
 /// Heartbeats further apart than this close the open span.
 pub const MAX_GAP_MS: Millis = 30_000;
 
-type Result<T> = std::result::Result<T, SpentDayError>;
+type Result<T> = std::result::Result<T, DwellError>;
 
 /// The parts of a span that decide whether a heartbeat extends it.
 fn key(span: &Span) -> (&str, Option<&str>) {

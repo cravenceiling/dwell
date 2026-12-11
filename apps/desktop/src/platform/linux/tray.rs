@@ -5,7 +5,7 @@ use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
 use std::path::{Path, PathBuf};
 
-const ICON: &str = include_str!("../../../linux/data/icons/spentday-symbolic.svg");
+const ICON: &str = include_str!("../../../linux/data/icons/dwell-symbolic.svg");
 
 pub struct TrayCallbacks {
     pub open: Box<dyn Fn(String) + Send + Sync>,
@@ -45,7 +45,7 @@ pub fn tray(demo: bool, callbacks: TrayCallbacks) {
     let start = || -> Result<(), String> {
         let icons = match std::env::var_os("XDG_RUNTIME_DIR") {
             Some(dir) if !dir.is_empty() && Path::new(&dir).is_absolute() => {
-                PathBuf::from(dir).join("spentday/icons")
+                PathBuf::from(dir).join("dwell/icons")
             }
             _ => PathBuf::from(paths::db_path()?).with_file_name("icons"),
         };
@@ -66,7 +66,7 @@ pub fn tray(demo: bool, callbacks: TrayCallbacks) {
             .map_err(|e| e.to_string())
     };
     if let Err(e) = start() {
-        eprintln!("spentday: can't start the system tray: {e}");
+        eprintln!("dwell: can't start the system tray: {e}");
     }
 }
 
@@ -76,8 +76,8 @@ pub fn tray(demo: bool, callbacks: TrayCallbacks) {
 fn write_icon(dir: &Path) -> std::io::Result<()> {
     let apps = dir.join("hicolor/scalable/apps");
     std::fs::create_dir_all(&apps)?;
-    std::fs::write(dir.join("spentday-symbolic.svg"), ICON)?;
-    std::fs::write(apps.join("spentday-symbolic.svg"), ICON)
+    std::fs::write(dir.join("dwell-symbolic.svg"), ICON)?;
+    std::fs::write(apps.join("dwell-symbolic.svg"), ICON)
 }
 
 fn activation_token() -> String {
@@ -100,19 +100,19 @@ impl ksni::Tray for Tray {
 
     fn id(&self) -> String {
         if self.demo {
-            "day.spent.SpentDay.Demo"
+            "dev.cravenceiling.Dwell.Demo"
         } else {
-            "day.spent.SpentDay"
+            "dev.cravenceiling.Dwell"
         }
         .into()
     }
 
     fn title(&self) -> String {
-        "Spent Day".into()
+        "Dwell".into()
     }
 
     fn icon_name(&self) -> String {
-        "spentday-symbolic".into()
+        "dwell-symbolic".into()
     }
 
     fn icon_theme_path(&self) -> String {
@@ -177,7 +177,7 @@ impl ksni::Tray for Tray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Quit Spent Day".into(),
+                label: "Quit Dwell".into(),
                 activate: Box::new(|tray: &mut Self| (tray.callbacks.quit)()),
                 ..Default::default()
             }
@@ -198,7 +198,7 @@ impl ksni::Tray for Tray {
     }
 
     fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
-        eprintln!("spentday: no system tray host; tracking continues");
+        eprintln!("dwell: no system tray host; tracking continues");
         true
     }
 }
@@ -213,7 +213,7 @@ impl Tray {
         }
         let today = match (self.callbacks.today)() {
             Ok(today) => today,
-            Err(e) => return eprintln!("spentday: can't refresh the tray: {e}"),
+            Err(e) => return eprintln!("dwell: can't refresh the tray: {e}"),
         };
         let mut entries = desktop::Entries::new();
         self.total_ms = Some(today.detail.wall_ms);
@@ -265,7 +265,7 @@ mod tests {
         let tz = jiff::tz::TimeZone::UTC;
         let demo = crate::demo::Demo::with_timezone(tz.clone());
         let q = crate::day::query(jiff::civil::date(2026, 10, 28), &tz);
-        let summary = demo.summary(spentday_core::SummaryQuery {
+        let summary = demo.summary(dwell_core::SummaryQuery {
             start_ms: q.start_ms,
             end_ms: q.end_ms,
             bucket_ms: 3_600_000,
@@ -332,7 +332,7 @@ mod tests {
                 "Sync Now",
                 "Settings…",
                 "---",
-                "Quit Spent Day",
+                "Quit Dwell",
             ]
         );
         let opens = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -419,11 +419,11 @@ mod tests {
     #[test]
     fn icon_is_written_in_the_symbolic_theme_path_and_replaced_on_start() {
         let root = tempfile::tempdir().unwrap();
-        let icons = root.path().join("spentday/icons");
-        let svg = icons.join("hicolor/scalable/apps/spentday-symbolic.svg");
+        let icons = root.path().join("dwell/icons");
+        let svg = icons.join("hicolor/scalable/apps/dwell-symbolic.svg");
         write_icon(&icons).unwrap();
         assert_eq!(std::fs::read_to_string(&svg).unwrap(), ICON);
-        let flat = icons.join("spentday-symbolic.svg");
+        let flat = icons.join("dwell-symbolic.svg");
         assert_eq!(std::fs::read_to_string(flat).unwrap(), ICON);
         std::fs::write(&svg, "old icon").unwrap();
         write_icon(&icons).unwrap();
@@ -433,10 +433,10 @@ mod tests {
     #[test]
     fn demo_has_its_own_item_id_and_opens_the_menu_on_left_click() {
         let mut tray = tray();
-        assert_eq!(tray.id(), "day.spent.SpentDay");
+        assert_eq!(tray.id(), "dev.cravenceiling.Dwell");
         tray.demo = true;
-        assert_eq!(tray.id(), "day.spent.SpentDay.Demo");
-        assert_eq!(tray.icon_name(), "spentday-symbolic");
+        assert_eq!(tray.id(), "dev.cravenceiling.Dwell.Demo");
+        assert_eq!(tray.icon_name(), "dwell-symbolic");
         assert_eq!(tray.icon_theme_path(), "/tmp/icons");
         const { assert!(<Tray as ksni::Tray>::MENU_ON_ACTIVATE) };
     }

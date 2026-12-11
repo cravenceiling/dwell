@@ -10,10 +10,10 @@ use crate::ui::fatal::{self, Fatal};
 use crate::ui::panel::{self, Panel};
 use crate::ui::settings;
 use crate::{day, icons, scenes};
+use dwell_core::Dwell;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rune::{App, AppHandle, AppSpec, Chord, Key, RunOptions, WindowSpec};
-use spentday_core::SpentDay;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -59,7 +59,7 @@ pub struct Handles {
 static PANEL: std::sync::LazyLock<Mutex<platform::status_item::PanelState>> =
     std::sync::LazyLock::new(Mutex::default);
 
-/// Exit code 3 after the fatal window showed: `spentday.service` doesn't restart on it.
+/// Exit code 3 after the fatal window showed: `dwell.service` doesn't restart on it.
 static FAILED: AtomicBool = AtomicBool::new(false);
 
 pub fn show_fatal(shared: &Shared, fatal: Fatal) {
@@ -77,9 +77,9 @@ pub fn show_fatal(shared: &Shared, fatal: Fatal) {
     }
 }
 
-fn open_core() -> Result<Arc<SpentDay>, String> {
+fn open_core() -> Result<Arc<Dwell>, String> {
     let path = platform::db_path()?;
-    SpentDay::open(path, platform::device_name(), platform::PLATFORM)
+    Dwell::open(path, platform::device_name(), platform::PLATFORM)
         .map_err(|e| crate::format::error("open the database", &e))
 }
 
@@ -88,9 +88,9 @@ pub fn run(opts: Opts) -> ExitCode {
     // Headless renders never open the user's database.
     let demo = opts.demo || headless;
     rune::set_app_id(if demo {
-        "day.spent.SpentDay.Demo"
+        "dev.cravenceiling.Dwell.Demo"
     } else {
-        "day.spent.SpentDay"
+        "dev.cravenceiling.Dwell"
     });
     let tz = TimeZone::system();
     let selected = opts.day.unwrap_or_else(|| {
@@ -110,12 +110,7 @@ pub fn run(opts: Opts) -> ExitCode {
             scenes: scenes::DASH,
             on_key: Some(Dash::on_key),
             min_size: Some((720.0, 560.0)),
-            ..AppSpec::new(
-                "Spent Day",
-                (1280.0, 800.0),
-                || unreachable!(),
-                dash_view::view,
-            )
+            ..AppSpec::new("Dwell", (1280.0, 800.0), || unreachable!(), dash_view::view)
         };
         App::new(spec)
             .args(opts.rune.clone())
@@ -147,7 +142,7 @@ pub fn run(opts: Opts) -> ExitCode {
         let spec = AppSpec {
             scenes: scenes::PANEL,
             on_key: Some(Panel::on_key),
-            ..AppSpec::new("Spent Day", panel::SIZE, || unreachable!(), panel::view)
+            ..AppSpec::new("Dwell", panel::SIZE, || unreachable!(), panel::view)
         };
         App::new(spec)
             .args(opts.rune.clone())
@@ -173,7 +168,7 @@ pub fn run(opts: Opts) -> ExitCode {
                 false
             }
         }),
-        ..AppSpec::new("Spent Day", fatal::SIZE, Fatal::default, fatal::view)
+        ..AppSpec::new("Dwell", fatal::SIZE, Fatal::default, fatal::view)
     })
     .args(opts.rune.clone())
     .windowless()
@@ -203,11 +198,10 @@ pub fn run(opts: Opts) -> ExitCode {
     let mut show = false;
     let mut _instance = None;
     if !headless {
-        onboarding = platform::read_pref(Pref::OnboardingDone);
         show = match opts.launch {
             Launch::Background => false,
             Launch::Dashboard | Launch::Settings => true,
-            Launch::Default => cfg!(target_os = "linux") || onboarding == Some(false),
+            Launch::Default => cfg!(target_os = "linux"),
         };
         #[cfg(target_os = "linux")]
         if show && let Err(code) = crate::gpu::check() {
@@ -224,7 +218,16 @@ pub fn run(opts: Opts) -> ExitCode {
         match platform::claim_instance(demo, show, on_activate) {
             #[cfg(target_os = "linux")]
             Instance::Forwarded => return ExitCode::SUCCESS,
-            Instance::Primary(guard) => _instance = Some(guard),
+            Instance::Primary(guard) => {
+                _instance = Some(guard);
+                if !demo {
+                    platform::migrate_startup();
+                }
+                onboarding = platform::read_pref(Pref::OnboardingDone);
+                if opts.launch == Launch::Default && onboarding == Some(false) {
+                    show = true;
+                }
+            }
         }
     }
 
@@ -279,14 +282,14 @@ pub fn run(opts: Opts) -> ExitCode {
         } else {
             if let Some(core) = core {
                 if let Err(e) = core.start_web_listener(7853) {
-                    eprintln!("spentday: browser extension listener on port 7853: {e}");
+                    eprintln!("dwell: browser extension listener on port 7853: {e}");
                 }
                 let on_fatal_shared = shared.clone();
                 let on_fatal = Box::new(move |body: String| {
                     show_fatal(
                         &on_fatal_shared,
                         Fatal {
-                            title: "Spent Day can't track apps".into(),
+                            title: "Dwell can't track apps".into(),
                             body,
                         },
                     )
@@ -384,7 +387,7 @@ pub fn run(opts: Opts) -> ExitCode {
     }
     match result {
         Err(e) => {
-            eprintln!("spentday: {e}");
+            eprintln!("dwell: {e}");
             ExitCode::FAILURE
         }
         Ok(()) if FAILED.load(Ordering::Acquire) => ExitCode::from(3),
@@ -404,7 +407,7 @@ fn quit_on_signals(dash: AppHandle<Dash>) {
                 }
             });
         }
-        Err(e) => eprintln!("spentday: can't watch for SIGTERM: {e}"),
+        Err(e) => eprintln!("dwell: can't watch for SIGTERM: {e}"),
     }
 }
 

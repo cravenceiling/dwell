@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that verify.sh removes its temp dir when it fails early, that it never touches
-# a database the caller points SPENTDAY_DB at, and how it launches the app. The app is a
+# a database the caller points DWELL_DB at, and how it launches the app. The app is a
 # stub, and every command that could show a window or write settings is a shim.
 set -euo pipefail
 
@@ -30,7 +30,7 @@ run() {
   chmod +x "$work/macos/bundle.sh"
   : > "$work/made"
   status=0
-  PATH="$work/shims:$PATH" SPENTDAY_DB="$work/real.db" "$work/macos/verify.sh" >/dev/null 2>&1 || status=$?
+  PATH="$work/shims:$PATH" DWELL_DB="$work/real.db" "$work/macos/verify.sh" >/dev/null 2>&1 || status=$?
   made="$(wc -l < "$work/made" | tr -d ' ')"
   left="$(while read -r path; do [ ! -e "$path" ] || echo "$path"; done < "$work/made")"
   kept="$(cat "$work/real.db" "$work/real.db-wal" "$work/real.db-shm" 2>/dev/null | tr -d '\n' || true)"
@@ -41,9 +41,9 @@ run() {
     failures=$((failures + 1))
   fi
   if [ "$kept" = keepkeepkeep ]; then
-    echo "ok    verify.sh leaves the SPENTDAY_DB database alone when $1"
+    echo "ok    verify.sh leaves the DWELL_DB database alone when $1"
   else
-    echo "FAIL  verify.sh leaves the SPENTDAY_DB database alone when $1"
+    echo "FAIL  verify.sh leaves the DWELL_DB database alone when $1"
     failures=$((failures + 1))
   fi
 }
@@ -52,24 +52,24 @@ run "the build fails" 'echo "build failed on purpose" >&2; exit 1'
 run "it stops after the build" 'exit 0'
 
 # The launch: the stub app writes down the environment it got and exits.
-mkdir -p "$work/macos/build/dev/Spent Day.app/Contents/MacOS"
-printf '#!/bin/sh\nenv > "%s"\n' "$work/app.env" > "$work/macos/build/dev/Spent Day.app/Contents/MacOS/SpentDay"
-chmod +x "$work/macos/build/dev/Spent Day.app/Contents/MacOS/SpentDay"
+mkdir -p "$work/macos/build/dev/Dwell.app/Contents/MacOS"
+printf '#!/bin/sh\nenv > "%s"\n' "$work/app.env" > "$work/macos/build/dev/Dwell.app/Contents/MacOS/Dwell"
+chmod +x "$work/macos/build/dev/Dwell.app/Contents/MacOS/Dwell"
 printf '#!/bin/sh\nexit 0\n' > "$work/macos/bundle.sh"
 : > "$work/made"
-PATH="$work/shims:$PATH" IDLE_NS=0 SPENTDAY_DEMO=1 SPENTDAY_DB="$work/real.db" "$work/macos/verify.sh" >/dev/null 2>&1 || true
-app_db="$(sed -n 's/^SPENTDAY_DB=//p' "$work/app.env" 2>/dev/null || true)"
+PATH="$work/shims:$PATH" IDLE_NS=0 DWELL_DEMO=1 DWELL_DB="$work/real.db" "$work/macos/verify.sh" >/dev/null 2>&1 || true
+app_db="$(sed -n 's/^DWELL_DB=//p' "$work/app.env" 2>/dev/null || true)"
 case "$app_db" in
   "$(head -1 "$work/made")"/*) echo "ok    verify.sh runs the app on a database in its own temp dir" ;;
   *) echo "FAIL  verify.sh runs the app on a database in its own temp dir (got '$app_db')"; failures=$((failures + 1)) ;;
 esac
-if [ -f "$work/app.env" ] && ! grep -q '^SPENTDAY_DEMO=' "$work/app.env"; then
-  echo "ok    verify.sh doesn't pass the caller's SPENTDAY_DEMO to the app"
+if [ -f "$work/app.env" ] && ! grep -q '^DWELL_DEMO=' "$work/app.env"; then
+  echo "ok    verify.sh doesn't pass the caller's DWELL_DEMO to the app"
 else
-  echo "FAIL  verify.sh doesn't pass the caller's SPENTDAY_DEMO to the app"
+  echo "FAIL  verify.sh doesn't pass the caller's DWELL_DEMO to the app"
   failures=$((failures + 1))
 fi
-if [ "$(cat "$work/defaults.log" 2>/dev/null)" = 'write day.spent.SpentDay.dev onboardingDone -bool true' ]; then
+if [ "$(cat "$work/defaults.log" 2>/dev/null)" = 'write dev.cravenceiling.Dwell.dev onboardingDone -bool true' ]; then
   echo "ok    verify.sh skips onboarding for the dev bundle id only"
 else
   echo "FAIL  verify.sh skips onboarding for the dev bundle id only (defaults calls: $(cat "$work/defaults.log" 2>/dev/null))"

@@ -1,4 +1,4 @@
-//! Public contract shared by every Spent Day app. Swift and Kotlin see exactly this
+//! Public contract shared by every Dwell app. Swift and Kotlin see exactly this
 //! through UniFFI; the Linux app links it as a Rust crate. See docs/DESIGN.md.
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -127,7 +127,7 @@ pub struct SyncReport {
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-pub enum SpentDayError {
+pub enum DwellError {
     #[error("storage: {0}")]
     Storage(String),
     #[error("sync is not configured")]
@@ -145,7 +145,7 @@ pub enum SpentDayError {
     /// The database at `path` is from an early build that stored web
     /// addresses and titles. There is no migration, so the only way on is to
     /// delete it. Apps show their own "start over" steps for this one error.
-    #[error("{path} was made by an early test build of Spent Day and can't be opened. Delete it, with its -wal and -shm files, to start over.")]
+    #[error("{path} was made by an early test build of Dwell and can't be opened. Delete it, with its -wal and -shm files, to start over.")]
     OldDatabase { path: String },
 }
 
@@ -190,7 +190,7 @@ impl Inner {
         at_ms: Millis,
         browser: &str,
         page: Option<&WebPage>,
-    ) -> Result<(), SpentDayError> {
+    ) -> Result<(), DwellError> {
         web::record_hint(&self.store(), at_ms, browser, page)
     }
 }
@@ -198,7 +198,7 @@ impl Inner {
 /// One per process. Thread-safe; every method may block on SQLite or the network,
 /// so UI code calls it off the main thread.
 #[derive(uniffi::Object)]
-pub struct SpentDay {
+pub struct Dwell {
     inner: Arc<Inner>,
     listener_started: Mutex<bool>,
     /// Held for a whole `sync_now`, so the UI and a background job never
@@ -206,10 +206,10 @@ pub struct SpentDay {
     syncing: Mutex<()>,
 }
 
-impl SpentDay {
-    fn from_store(store: store::Store) -> Result<Arc<Self>, SpentDayError> {
+impl Dwell {
+    fn from_store(store: store::Store) -> Result<Arc<Self>, DwellError> {
         web::prune(&store)?;
-        Ok(Arc::new(SpentDay {
+        Ok(Arc::new(Dwell {
             inner: Arc::new(Inner {
                 store: Mutex::new(store),
             }),
@@ -219,20 +219,20 @@ impl SpentDay {
     }
 
     /// Opens an existing database without touching its device name or platform.
-    /// Rust-only, for tools such as `spentday-cli` that inspect another app's data.
-    pub fn open_existing(db_path: &str) -> Result<Arc<Self>, SpentDayError> {
+    /// Rust-only, for tools such as `dwell-cli` that inspect another app's data.
+    pub fn open_existing(db_path: &str) -> Result<Arc<Self>, DwellError> {
         Self::from_store(store::Store::open(db_path, false)?)
     }
 
-    /// Raw span rows from every device, newest first. Rust-only, for `spentday-cli`.
-    pub fn recent_spans(&self, limit: usize) -> Result<Vec<Span>, SpentDayError> {
+    /// Raw span rows from every device, newest first. Rust-only, for `dwell-cli`.
+    pub fn recent_spans(&self, limit: usize) -> Result<Vec<Span>, DwellError> {
         self.inner.store().recent_spans(limit)
     }
 
     /// The client for the stored config, and the config generation it belongs to.
-    fn sync_client(&self) -> Result<(sync::Client, i64), SpentDayError> {
+    fn sync_client(&self) -> Result<(sync::Client, i64), DwellError> {
         let (config, generation) = self.inner.store().sync_config()?;
-        let (server_url, code) = config.ok_or(SpentDayError::SyncNotConfigured)?;
+        let (server_url, code) = config.ok_or(DwellError::SyncNotConfigured)?;
         // A URL stored by an older build was never held to today's rule, so
         // every client is built from the URL as it checks out now.
         let server_url = sync::check_server_url(&server_url)?;
@@ -241,7 +241,7 @@ impl SpentDay {
     }
 
     /// Stops early, without error, once the sync config changes under it.
-    fn push(&self, client: &sync::Client, generation: i64) -> Result<u64, SpentDayError> {
+    fn push(&self, client: &sync::Client, generation: i64) -> Result<u64, DwellError> {
         let mut pushed = 0;
         loop {
             // One snapshot, so a batch read under this generation only holds
@@ -285,7 +285,7 @@ impl SpentDay {
 
     /// Returns `(pulled spans, skipped batches)`. Stops early, without error,
     /// once the sync config changes under it.
-    fn pull(&self, client: &sync::Client, generation: i64) -> Result<(u64, u64), SpentDayError> {
+    fn pull(&self, client: &sync::Client, generation: i64) -> Result<(u64, u64), DwellError> {
         let mut pulled = 0;
         let mut skipped = 0;
         let mut rescanned = false;
@@ -347,7 +347,7 @@ impl SpentDay {
 }
 
 #[uniffi::export]
-impl SpentDay {
+impl Dwell {
     /// Opens or creates the database. The device id is generated on first open and
     /// kept; `device_name` and `platform` are updated on every open.
     #[uniffi::constructor]
@@ -355,7 +355,7 @@ impl SpentDay {
         db_path: String,
         device_name: String,
         platform: Platform,
-    ) -> Result<std::sync::Arc<Self>, SpentDayError> {
+    ) -> Result<std::sync::Arc<Self>, DwellError> {
         let store = store::Store::open(&db_path, true)?;
         let device_name = web::clip(device_name, web::MAX_DEVICE_NAME_BYTES);
         store.put_device(&store.device_id, &device_name, platform)?;
@@ -367,14 +367,14 @@ impl SpentDay {
     }
 
     /// Heartbeat path (macOS, Linux). `None` means the user is away.
-    pub fn heartbeat(&self, at_ms: Millis, activity: Option<Activity>) -> Result<(), SpentDayError> {
+    pub fn heartbeat(&self, at_ms: Millis, activity: Option<Activity>) -> Result<(), DwellError> {
         tracker::heartbeat(&mut self.inner.store(), at_ms, activity)
     }
 
     /// Heartbeat path, for an idle timeout. The user left at `last_input_ms`:
     /// behaves like `heartbeat(now_ms, None)`, then cuts every heartbeat span
     /// back to `last_input_ms`, including spans already closed after it.
-    pub fn away_since(&self, last_input_ms: Millis, now_ms: Millis) -> Result<(), SpentDayError> {
+    pub fn away_since(&self, last_input_ms: Millis, now_ms: Millis) -> Result<(), DwellError> {
         tracker::away_since(&mut self.inner.store(), last_input_ms, now_ms)
     }
 
@@ -387,7 +387,7 @@ impl SpentDay {
         start_ms: Millis,
         end_ms: Millis,
         activity: Activity,
-    ) -> Result<(), SpentDayError> {
+    ) -> Result<(), DwellError> {
         tracker::record_interval(&mut self.inner.store(), start_ms, end_ms, activity)
     }
 
@@ -397,30 +397,30 @@ impl SpentDay {
         at_ms: Millis,
         browser: String,
         page: WebPage,
-    ) -> Result<(), SpentDayError> {
+    ) -> Result<(), DwellError> {
         self.inner.web_hint(at_ms, &browser, Some(&page))
     }
 
     /// The browser shows no web page now (new tab, `chrome://`, a PDF, or a
     /// private window), so time from `at_ms` on goes to no site until the
     /// next `web_hint`.
-    pub fn web_cleared(&self, at_ms: Millis, browser: String) -> Result<(), SpentDayError> {
+    pub fn web_cleared(&self, at_ms: Millis, browser: String) -> Result<(), DwellError> {
         self.inner.web_hint(at_ms, &browser, None)
     }
 
     /// Closes the open span. Call on sleep, lock and quit.
-    pub fn flush(&self, at_ms: Millis) -> Result<(), SpentDayError> {
+    pub fn flush(&self, at_ms: Millis) -> Result<(), DwellError> {
         tracker::close(&mut self.inner.store(), at_ms)
     }
 
-    pub fn summary(&self, query: SummaryQuery) -> Result<Summary, SpentDayError> {
+    pub fn summary(&self, query: SummaryQuery) -> Result<Summary, DwellError> {
         let store = self.inner.store();
         let spans =
             store.spans_between(query.start_ms, query.end_ms, query.device_id.as_deref())?;
         summary::summarize(&query, &spans, &store.devices()?)
     }
 
-    pub fn day(&self, query: DayQuery) -> Result<DayDetail, SpentDayError> {
+    pub fn day(&self, query: DayQuery) -> Result<DayDetail, DwellError> {
         self.inner.store().snapshot(|store| {
             let spans = store.spans_between(query.start_ms, query.end_ms, None)?;
             Ok(day::detail(&query, &spans, &store.devices()?))
@@ -428,7 +428,7 @@ impl SpentDay {
     }
 
     /// Every device known locally, this one first.
-    pub fn devices(&self) -> Result<Vec<DeviceInfo>, SpentDayError> {
+    pub fn devices(&self) -> Result<Vec<DeviceInfo>, DwellError> {
         self.inner.store().devices()
     }
 
@@ -437,7 +437,7 @@ impl SpentDay {
         sync::new_code()
     }
 
-    pub fn sync_config(&self) -> Result<Option<SyncConfig>, SpentDayError> {
+    pub fn sync_config(&self) -> Result<Option<SyncConfig>, DwellError> {
         let (config, _) = self.inner.store().sync_config()?;
         Ok(config.map(|(server_url, sync_code)| SyncConfig {
             server_url,
@@ -447,7 +447,7 @@ impl SpentDay {
 
     /// Validates the code and stores the config. `None` turns sync off. A sync
     /// already running for the old config stops without writing anything more.
-    pub fn set_sync_config(&self, config: Option<SyncConfig>) -> Result<(), SpentDayError> {
+    pub fn set_sync_config(&self, config: Option<SyncConfig>) -> Result<(), DwellError> {
         let config = match config {
             Some(c) => {
                 let server_url = sync::check_server_url(c.server_url.trim())?;
@@ -463,7 +463,7 @@ impl SpentDay {
     }
 
     /// A call made while another is running waits for it, then runs.
-    pub fn sync_now(&self) -> Result<SyncReport, SpentDayError> {
+    pub fn sync_now(&self) -> Result<SyncReport, DwellError> {
         let _running = self.syncing.lock().unwrap_or_else(|p| p.into_inner());
         let (client, generation) = self.sync_client()?;
         // A push that keeps failing must not also stop this device from
@@ -483,7 +483,7 @@ impl SpentDay {
     /// Serves `POST /v1/web` and `/v1/health` on 127.0.0.1:`port` for the browser extension, on a
     /// background thread. Only requests with a local `Host` and an extension `Origin` are served.
     /// Desktop only. Calling it twice is a no-op.
-    pub fn start_web_listener(&self, port: u16) -> Result<(), SpentDayError> {
+    pub fn start_web_listener(&self, port: u16) -> Result<(), DwellError> {
         let mut started = self
             .listener_started
             .lock()
@@ -506,7 +506,7 @@ mod tests {
     #[test]
     fn a_paused_sync_never_pushes_after_an_account_switch() {
         let dir = tempfile::tempdir().unwrap();
-        let m = SpentDay::open(
+        let m = Dwell::open(
             dir.path().join("m.db").to_string_lossy().into_owned(),
             "box".into(),
             Platform::Linux,
@@ -533,10 +533,10 @@ mod tests {
 
     /// A config stored before the https rule, written straight into the
     /// database as an older build would have.
-    fn seeded(server_url: &str) -> (tempfile::TempDir, Arc<SpentDay>) {
+    fn seeded(server_url: &str) -> (tempfile::TempDir, Arc<Dwell>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("m.db").to_string_lossy().into_owned();
-        let m = SpentDay::open(path, "box".into(), Platform::Linux).unwrap();
+        let m = Dwell::open(path, "box".into(), Platform::Linux).unwrap();
         let code = m.new_sync_code();
         {
             let store = m.inner.store();
@@ -551,10 +551,10 @@ mod tests {
         for refused in ["http://nas.local:8787", "http://sync.example.com", "ftp://x"] {
             let (_dir, m) = seeded(refused);
             assert!(
-                matches!(m.sync_client(), Err(SpentDayError::InvalidArgument(_))),
+                matches!(m.sync_client(), Err(DwellError::InvalidArgument(_))),
                 "{refused}"
             );
-            assert!(matches!(m.sync_now(), Err(SpentDayError::InvalidArgument(_))));
+            assert!(matches!(m.sync_now(), Err(DwellError::InvalidArgument(_))));
         }
         for (stored, dialed) in [
             ("http://localhost:8787", "http://127.0.0.1:8787"),

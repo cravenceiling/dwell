@@ -1,5 +1,5 @@
 use super::browser::{BrowserPages, BrowserTab};
-use spentday_core::{Platform, SpentDay, SummaryQuery};
+use dwell_core::{Dwell, Platform, SummaryQuery};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -16,16 +16,16 @@ impl Scratch {
     pub fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "spentday-macos-{}-{}",
+            "dwell-macos-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
-    pub fn core(&self) -> Arc<SpentDay> {
-        SpentDay::open(
-            self.0.join("spentday.db").to_str().unwrap().into(),
+    pub fn core(&self) -> Arc<Dwell> {
+        Dwell::open(
+            self.0.join("dwell.db").to_str().unwrap().into(),
             "Test Mac".into(),
             Platform::Macos,
         )
@@ -40,7 +40,7 @@ impl Drop for Scratch {
 pub fn t0() -> i64 {
     (super::now_ms() / 3_600_000 - 1) * 3_600_000
 }
-pub fn summary(core: &SpentDay) -> spentday_core::Summary {
+pub fn summary(core: &Dwell) -> dwell_core::Summary {
     core.summary(SummaryQuery {
         start_ms: t0() - 3_600_000,
         end_ms: t0() + 3_600_000,
@@ -49,7 +49,7 @@ pub fn summary(core: &SpentDay) -> spentday_core::Summary {
     })
     .unwrap()
 }
-pub fn sites(core: &SpentDay, app: &str) -> BTreeMap<String, i64> {
+pub fn sites(core: &Dwell, app: &str) -> BTreeMap<String, i64> {
     let summary = summary(core);
     let Some(row) = summary
         .apps

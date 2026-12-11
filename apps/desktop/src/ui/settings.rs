@@ -4,10 +4,10 @@ use crate::platform::{self, Pref};
 use crate::sync::{self, LastSync, SyncView, Trigger};
 use crate::ui::dash::{Dash, Overlay};
 use crate::ui::font;
+use dwell_core::SyncConfig;
 use jiff::{Timestamp, tz::TimeZone};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Loader, Switch, TextInput};
-use spentday_core::SyncConfig;
 use std::time::{Duration, Instant};
 
 pub struct Prefs {
@@ -594,7 +594,7 @@ pub fn view(d: &Dash, k: &Kit) -> El {
         );
     }
     let footer = if config.is_some() {
-        "Enter this code on your other devices. Anyone with it can read your history, so keep it private. Spent Day syncs every 5 minutes.".into()
+        "Enter this code on your other devices. Anyone with it can read your history, so keep it private. Dwell syncs every 5 minutes.".into()
     } else {
         format!(
             "Use one sync code on every device to see them all in one dashboard. Sync sends app names, domains, times and this {}'s name, encrypted with the sync code, so the server can't read them.",
@@ -650,7 +650,7 @@ pub fn view(d: &Dash, k: &Kit) -> El {
         form = form.child(row().w_full().center_y().gap(16.0)
             .child(col().grow(1.0).min_w(0.0).gap(4.0)
                 .child(text("Record Safari sites").font(font::BODY).color(k.c.text_base))
-                .child(text("Spent Day can't tell Safari Private windows apart from normal ones. With this on, private browsing is recorded.")
+                .child(text("Dwell can't tell Safari Private windows apart from normal ones. With this on, private browsing is recorded.")
                     .font(font::BODY).color(k.c.text_muted).wrap().w_full()))
             .child(Switch::new(on).label("Record Safari sites").hide_label()
                 .on_toggle(|d: &mut Dash| { if let Some(on) = &mut d.settings.safari {

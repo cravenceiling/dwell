@@ -3,11 +3,11 @@ use crate::{
     day,
     layout::union_sessions,
 };
-use jiff::{Timestamp, civil::date, tz::TimeZone};
-use spentday_core::{
+use dwell_core::{
     AppUsage, DayDetail, DayItem, DayQuery, DeviceDay, DeviceInfo, DeviceUsage, DomainUsage,
     ItemKind, Platform, Session, Summary, SummaryQuery, SyncConfig,
 };
+use jiff::{Timestamp, civil::date, tz::TimeZone};
 use std::sync::Mutex;
 
 pub struct Demo {

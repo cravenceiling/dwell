@@ -1,6 +1,8 @@
 //! The platform seam: the same plain functions on each OS, picked at compile time. No trait,
 //! since a build never has more than one implementation.
 
+mod migration;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -11,7 +13,7 @@ mod macos;
 pub use macos::*;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-compile_error!("Spent Day desktop builds for macOS and Linux only");
+compile_error!("Dwell desktop builds for macOS and Linux only");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pref {

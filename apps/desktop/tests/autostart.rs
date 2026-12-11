@@ -6,9 +6,9 @@ use std::process::Command;
 fn enable_autostart_uses_the_appimage_path_or_running_binary() {
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("config");
-    let binary = std::fs::canonicalize(env!("CARGO_BIN_EXE_spentday")).unwrap();
+    let binary = std::fs::canonicalize(env!("CARGO_BIN_EXE_dwell")).unwrap();
     let binary = binary.to_str().unwrap();
-    let image = temp.path().join("Spent Day.AppImage");
+    let image = temp.path().join("Dwell.AppImage");
     std::fs::write(&image, "").unwrap();
     let image = image.to_str().unwrap();
     for (appimage, appdir, expected) in [
@@ -42,7 +42,8 @@ fn enable_autostart_uses_the_appimage_path_or_running_binary() {
         let output = command.output().unwrap();
         assert!(output.status.success(), "{output:?}");
         let entry =
-            std::fs::read_to_string(config.join("autostart/day.spent.SpentDay.desktop")).unwrap();
+            std::fs::read_to_string(config.join("autostart/dev.cravenceiling.Dwell.desktop"))
+                .unwrap();
         let executable = entry
             .lines()
             .find_map(|line| line.strip_prefix("Exec=\""))
@@ -70,6 +71,6 @@ fn enable_autostart_uses_the_appimage_path_or_running_binary() {
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
-            .contains("Move Spent Day to another folder")
+            .contains("Move Dwell to another folder")
     );
 }

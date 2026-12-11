@@ -1,4 +1,4 @@
-// Reports the site of the active tab of the focused browser window to the Spent Day app on
+// Reports the site of the active tab of the focused browser window to the Dwell app on
 // 127.0.0.1. It sends only the page's origin, such as https://www.youtube.com. The path, query,
 // fragment and title never leave the browser. The core drops reports older than 60 s, so this
 // sends every 10 s and on every change.
