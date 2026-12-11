@@ -12,14 +12,12 @@ use rune::{
     Align, Color, El, Key, KeyEvent, ScrollSpec, Shadow, Side, Spring, TextStyle, Transition, Tx,
     col, el, row, text,
 };
-use std::f32::consts::PI;
 use std::time::Duration;
 
-/// One tile's paint: the gradient's top and bottom stops and the label ink.
+/// One tile's paint: its fill and label ink.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    pub top: Rgb,
-    pub bottom: Rgb,
+    pub fill: Rgb,
     pub ink: Rgb,
 }
 
@@ -43,12 +41,12 @@ pub fn color(c: Rgb) -> Color {
 
 /// A cell's colours; `dimmed` while another tile is hovered.
 pub fn look(cell: &Cell, dimmed: bool) -> Look {
-    let ([top, bottom], ink) = if dimmed {
-        (cell.dim_gradient, cell.dim_ink)
+    let (fill, ink) = if dimmed {
+        (cell.dim_fill, cell.dim_ink)
     } else {
-        (cell.gradient, cell.ink)
+        (cell.fill, cell.ink)
     };
-    Look { top, bottom, ink }
+    Look { fill, ink }
 }
 
 /// The palette key a cell is painted with.
@@ -69,31 +67,21 @@ pub fn device_of(cell: &Cell) -> &str {
     }
 }
 
-/// Direction B, jewel gradient: a vertical gradient between the two stops, a top hairline and
-/// an inner glow; the hovered tile lifts on a glow of its own colour.
+/// A solid fill under a top hairline; the hovered tile keeps its full colour and lifts on a glow
+/// of it while the others dim.
 fn paint(e: El, look: Look, radius: f32, hovered: bool, dimmed: bool, dark: bool) -> El {
-    let (a, b) = (color(look.top), color(look.bottom));
-    let mut e = e
-        .radius(radius)
-        .fill(b)
-        .linear_gradient(PI, [(0.0, a), (1.0, b)])
-        .box_shadow(Shadow {
-            y: 1.0,
-            color: Color::WHITE.alpha(if dimmed { 0.10 } else { 0.30 }),
-            inset: true,
-            ..Shadow::default()
-        })
-        .box_shadow(Shadow {
-            blur: 22.0,
-            color: Color::WHITE.alpha(if dimmed { 0.05 } else { 0.14 }),
-            inset: true,
-            ..Shadow::default()
-        });
+    let fill = color(look.fill);
+    let mut e = e.radius(radius).fill(fill).box_shadow(Shadow {
+        y: 1.0,
+        color: Color::WHITE.alpha(if dimmed { 0.08 } else { 0.22 }),
+        inset: true,
+        ..Shadow::default()
+    });
     if !dark && !dimmed {
-        e = e.shadow(2.0, 6.0, b.alpha(0.25));
+        e = e.shadow(2.0, 6.0, fill.alpha(0.25));
     }
     if hovered {
-        e = e.shadow(10.0, 30.0, a.alpha(0.6));
+        e = e.shadow(10.0, 30.0, fill.alpha(0.6));
     }
     e
 }
@@ -458,15 +446,7 @@ pub fn popover(s: &Dash, layout: &MapLayout, map_w: f32, dark: bool) -> Option<E
                 row()
                     .gap(8.0)
                     .center_y()
-                    .child(
-                        el().size(10.0, 10.0)
-                            .radius(3.0)
-                            .fill(color(look.bottom))
-                            .linear_gradient(
-                                PI,
-                                [(0.0, color(look.top)), (1.0, color(look.bottom))],
-                            ),
-                    )
+                    .child(el().size(10.0, 10.0).radius(3.0).fill(color(look.fill)))
                     .child(
                         text(name.to_owned())
                             .font(TextStyle::new(14.0, 650.0))

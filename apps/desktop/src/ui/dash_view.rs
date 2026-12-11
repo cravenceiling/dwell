@@ -70,7 +70,6 @@ pub(crate) fn item_icon(key: &str, name: &str, palette: &Palette, size: f32, dar
 
 /// Inset like an app icon's artwork, so letters and icons line up in one column.
 pub(crate) fn letter_tile(name: &str, style: TileStyle, size: f32) -> El {
-    let [top, bottom] = style.gradient.map(color);
     let ink = if style.ink == crate::colors::Rgb::WHITE {
         Color::WHITE
     } else {
@@ -80,8 +79,7 @@ pub(crate) fn letter_tile(name: &str, style: TileStyle, size: f32) -> El {
     el().size(size, size).center().child(
         el().size(tile, tile)
             .radius(size * 0.24)
-            .fill(bottom)
-            .linear_gradient(PI, [(0.0, top), (1.0, bottom)])
+            .fill(color(style.base))
             .center()
             .child(
                 text(
@@ -95,17 +93,14 @@ pub(crate) fn letter_tile(name: &str, style: TileStyle, size: f32) -> El {
     )
 }
 
-/// The accent gradient (Xcode's jewel azure) for primary buttons.
+/// The accent fill (Xcode's jewel azure) for primary buttons.
 pub(crate) fn accent(e: El) -> El {
-    let (a, b) = (oklch(0.565, 0.189, 258.0), oklch(0.49, 0.189, 266.0));
-    e.fill(b)
-        .linear_gradient(PI, [(0.0, a), (1.0, b)])
-        .box_shadow(Shadow {
-            y: 1.0,
-            color: Color::WHITE.alpha(0.3),
-            inset: true,
-            ..Shadow::default()
-        })
+    e.fill(oklch(0.53, 0.189, 262.0)).box_shadow(Shadow {
+        y: 1.0,
+        color: Color::WHITE.alpha(0.3),
+        inset: true,
+        ..Shadow::default()
+    })
 }
 
 const fn svg(name: &'static str, body: &'static str) -> Icon {
@@ -164,7 +159,7 @@ pub fn view(s: &Dash, cx: &mut Cx<Dash>) -> El {
         .px(28.0)
         .pt(14.0)
         .pb(20.0)
-        .child(header(s, &page, k, &mut layer));
+        .child(header(s, &page, k, leading(cx), &mut layer));
     if let Some(e) = &s.error {
         base = base.child(banner(e, &page));
     }
@@ -205,7 +200,17 @@ pub(crate) fn icon_button(key: &str, glyph: &'static Icon, label: &str, page: &P
         .child(icon(glyph, 16.0).color(page.text))
 }
 
-fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
+/// Points the header leaves at its start for the macOS traffic lights, past the root's padding.
+/// Rune's headless runs report an inset on Linux too, where the native frame holds the buttons.
+fn leading(cx: &Cx<Dash>) -> f32 {
+    if cfg!(target_os = "macos") {
+        (cx.titlebar_inset() + 16.0 - 28.0).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, leading: f32, layer: &mut Vec<El>) -> El {
     let today = day::today(&s.shared.tz);
     let weekly = s.mode == Mode::Week;
     let (unit, title, at_today, back) = if weekly {
@@ -252,6 +257,7 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
         .key("header")
         .w_full()
         .h(36.0)
+        .pl(leading)
         .center_y()
         .gap(2.0)
         .child(mode_switch(s.mode, page))
@@ -272,7 +278,7 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
                 .on_press_tx(move |d: &mut Dash, tx| step(d, back, tx)),
         );
     }
-    bar = bar.child(el().grow(1.0));
+    bar = bar.child(el().h_full().grow(1.0).window_drag());
     if s.shared.demo {
         bar = bar.child(
             text("Demo data")

@@ -354,8 +354,6 @@ pub fn view(d: &Dash, k: &Kit) -> El {
     let loaded = p.config.is_some();
     let config = p.config.as_ref().and_then(Option::as_ref);
     let problem = server_problem(&p.server.text);
-    let jewel_top = rune::color::hex("#1d71e2").unwrap();
-    let jewel_bottom = rune::color::hex("#2d53c9").unwrap();
     let status = if !loaded && !p.working {
         // The load failed; its error shows below and the next open retries.
         row()
@@ -365,12 +363,7 @@ pub fn view(d: &Dash, k: &Kit) -> El {
             .label("Loading")
             .child(Loader::new().size(12.0).build(k))
     } else if config.is_some() {
-        row()
-            .fill(jewel_bottom)
-            .linear_gradient(
-                std::f32::consts::PI,
-                [(0.0, jewel_top), (1.0, jewel_bottom)],
-            )
+        crate::ui::dash_view::accent(row())
             .child(el().size(5.0, 5.0).radius(2.5).fill(Color::WHITE))
             .child(text("On").font(font::LABEL).color(Color::WHITE))
     } else {

@@ -114,6 +114,12 @@ pub fn run(opts: Opts) -> ExitCode {
         };
         App::new(spec)
             .args(opts.rune.clone())
+            // The traffic lights centre on the header row: 14 points of padding, half the
+            // 36-point row, less half a 14-point button.
+            .chrome(rune::Chrome {
+                traffic_lights: Some((20.0, 25.0)),
+                ..rune::Chrome::DEFAULT
+            })
             .init(move || Dash::new(late.get().unwrap().clone(), selected))
             .windowless()
             .release_gpu_when_closed()

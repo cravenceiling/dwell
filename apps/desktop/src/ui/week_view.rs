@@ -11,7 +11,6 @@ use crate::week::{self, GoalDay, GoalProgress, WeekItem, WeekReport};
 use dwell_core::GoalTarget;
 use jiff::civil::Date;
 use rune::{Align, Color, El, ScrollSpec, TextStyle, col, el, oklch, row, text};
-use std::f32::consts::PI;
 
 /// The tallest bar. The total above it and the goal label sit in `HEADROOM` above that.
 const CHART_H: f32 = 150.0;
@@ -203,12 +202,10 @@ fn chart(today: Date, w: &WeekLoaded, page: &Page, t: &Tones, dark: bool) -> El 
             }
             for item in top.iter().rev().filter(|it| it.daily_ms[i] > 0) {
                 let style = w.palette.style(&item.key, dark);
-                let [a, b] = style.gradient.map(color);
                 stack = stack.child(
                     el().w_full()
                         .h(share(item.daily_ms[i]))
-                        .fill(color(style.base))
-                        .linear_gradient(PI, [(0.0, a), (1.0, b)]),
+                        .fill(color(style.base)),
                 );
             }
         }

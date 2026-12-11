@@ -138,10 +138,6 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
     let top = s.rows.first().map_or(1, |r| r.total_ms.max(1));
     let apps = s.rows.iter().take(3).enumerate().map(|(i, app)| {
         let style = s.palette.style(&app.key, dark);
-        let [top_color, bottom_color] = style.gradient.map(|rgb| {
-            let lch = rgb.lch();
-            rune::color::oklch(lch.l as f32, lch.c as f32, lch.h as f32)
-        });
         let icon = match &app.icon {
             Some(icon) if icon.is_ready() && icon.error().is_none() => {
                 el().size(18.0, 18.0).pixels(icon.pixels())
@@ -177,11 +173,7 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
                                     .min_w(3.0)
                                     .h(4.0)
                                     .radius(2.0)
-                                    .fill(bottom_color)
-                                    .linear_gradient(
-                                        std::f32::consts::FRAC_PI_2,
-                                        [(0.0, top_color), (1.0, bottom_color)],
-                                    ),
+                                    .fill(crate::ui::treemap::color(style.base)),
                             ),
                     ),
             )

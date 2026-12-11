@@ -36,8 +36,8 @@ pub struct Cell {
     pub sessions: Vec<Session>,
     pub ink: Rgb,
     pub dim_ink: Rgb,
-    pub gradient: [Rgb; 2],
-    pub dim_gradient: [Rgb; 2],
+    pub fill: Rgb,
+    pub dim_fill: Rgb,
     pub label: Label,
     /// `min(10, w/3, h/3)`.
     pub radius: f32,
@@ -266,8 +266,8 @@ pub fn layout_in_timezone(
             sessions,
             ink: style.ink,
             dim_ink: style.dim_ink,
-            gradient: style.gradient,
-            dim_gradient: style.dim_gradient,
+            fill: style.base,
+            dim_fill: style.dim_fill,
             label,
             radius: 10_f32.min(rect.w as f32 / 3.).min(rect.h as f32 / 3.),
         });
@@ -574,11 +574,7 @@ mod tests {
                     && cell.radius <= cell.rect.h as f32 / 3.
             );
             assert!(
-                cell.gradient.iter().all(|c| c.contrast(cell.ink) >= 4.5)
-                    && cell
-                        .dim_gradient
-                        .iter()
-                        .all(|c| c.contrast(cell.dim_ink) >= 4.5)
+                cell.fill.contrast(cell.ink) >= 4.5 && cell.dim_fill.contrast(cell.dim_ink) >= 4.5
             );
         }
     }
