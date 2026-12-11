@@ -207,20 +207,27 @@ An existing "Spent Day Dev" certificate is no longer used; run `apps/desktop/mac
 
 `make-dev-cert.sh` creates and trusts a self-signed identity and lets `/usr/bin/codesign` use its key without a password prompt. Any program running as the same user can then sign with that identity and reuse its Automation grants. Use it only on a Mac that is not shared. Remove it with `security delete-identity -c "Dwell Dev" -t`; Keychain Access labels its key "Imported Private Key". An Apple Development identity offers a prompt per signing operation only if its key's access controls require one; Always Allow removes that distinction.
 
-## Release signing
+## Releases
 
-Run `scripts/make-release-cert.sh` once. It writes a ten-year `Dwell Release` identity and password into a temporary directory and prints the `gh secret set` commands for `MACOS_SIGN_P12` and `MACOS_SIGN_P12_PASSWORD`. It changes no keychain or GitHub settings itself. Keep a private backup, set the repository secrets and remove the temporary files. Reuse the same identity for later releases.
+Run `scripts/make-release-cert.sh` once. It writes a ten-year `Dwell Release` identity to `~/.dwell-release/macos/` and never replaces an existing one, because every release must keep the same identity. Keep that folder in a private backup.
 
-Tag and manual release builds import the identity into a temporary keychain and trust it for code signing. After the build they delete the keychain; the trust setting goes with the runner VM. Without secrets they sign ad hoc and warn. Pull request builds always sign ad hoc and never import secrets. The app is not notarized. After every download, including updates, allow the blocked launch in System Settings > Privacy & Security > Open Anyway.
+To release, bump the version in `Info.plist`, `apps/desktop/Cargo.toml` and `packaging/arch/PKGBUILD`, commit, then tag and push:
 
-A manual Release workflow run uploads the DMG, Arch package, `.deb`, AppImage and signed Android APK without publishing. Android requires its [signing secrets](../android/README.md#release-workflow-signing); pull requests build only a debug APK. Download the DMG and check its mounted app:
+```sh
+git tag -a v0.2.0 -m "Dwell 0.2.0" && git push origin v0.2.0
+apps/desktop/macos/release.sh v0.2.0
+```
+
+`release.sh` builds the Apple Silicon DMG from the pushed tag on this Mac, signs it with `Dwell Release` and adds it to the GitHub release. While it signs it trusts the certificate for code signing, which asks for your login password, and it removes the trust and its temporary keychain afterwards. The tag also starts the Release workflow, which adds the Linux packages and the Android APK. Both sides merge their checksums into `SHA256SUMS`, so the order doesn't matter.
+
+The app is not notarized. After every download, including updates, allow the blocked launch in System Settings > Privacy & Security > Open Anyway. Check a downloaded DMG's mounted app with:
 
 ```sh
 codesign --verify --strict '/Volumes/Dwell/Dwell.app'
-codesign -dv --verbose=4 '/Volumes/Dwell/Dwell.app' 2>&1
+codesign -dv --verbose=2 '/Volumes/Dwell/Dwell.app' 2>&1 | grep Authority
 ```
 
-Verification must pass. A release signed with the configured identity must not report `Signature=adhoc`; a pull request artifact does.
+Verification must pass and the authority must be `Dwell Release`.
 
 ## Checks and screenshots
 

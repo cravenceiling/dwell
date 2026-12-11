@@ -2,7 +2,12 @@
 set -euo pipefail
 umask 077
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/dwell-release-cert.XXXXXX")"
+work="${DWELL_RELEASE_KEYS:-$HOME/.dwell-release/macos}"
+if [ -e "$work/signing.p12" ]; then
+  echo "error: $work/signing.p12 exists. Releases must keep the same identity, so it isn't replaced." >&2
+  exit 1
+fi
+mkdir -p "$work"
 printf 'Writing release signing files to %s\n' "$work"
 cat > "$work/cert.cnf" <<'CNF'
 [req]
@@ -25,10 +30,6 @@ openssl pkcs12 -export -name 'Dwell Release' \
   -inkey "$work/key.pem" -in "$work/cert.pem" -out "$work/signing.p12" \
   -passout "file:$work/password.txt" \
   -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
-openssl base64 -A -in "$work/signing.p12" -out "$work/signing.p12.base64"
+rm "$work/cert.cnf" "$work/key.pem"
 
-printf '\nRun these commands once from an authenticated GitHub CLI:\n'
-printf 'gh secret set MACOS_SIGN_P12 --repo cravenceiling/dwell < %q\n' "$work/signing.p12.base64"
-printf 'gh secret set MACOS_SIGN_P12_PASSWORD --repo cravenceiling/dwell < %q\n' "$work/password.txt"
-printf '\nKeep signing.p12 and password.txt together in a private backup. Reuse this identity for updates.\n'
-printf 'Remove the temporary directory after saving the files and setting the secrets.\n'
+printf '\nKeep %s in a private backup. apps/desktop/macos/release.sh signs every release with it.\n' "$work"

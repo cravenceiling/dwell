@@ -7,7 +7,6 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'packaging/**'
-      - 'scripts/make-release-cert.sh'
       - 'apps/desktop/**'
       - 'apps/android/**'
       - 'Cargo.toml'
@@ -58,96 +57,6 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as file:
               file.write(f"version={macos}\n")
               file.write(f"android_version_code={android_code}\n")
-
-  macos:
-    needs: version
-    runs-on: macos-15
-    permissions:
-      contents: read
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: macos-cargo-${{ hashFiles('apps/desktop/Cargo.lock') }}
-          restore-keys: macos-cargo-
-      - name: Use ad-hoc signing for pull requests
-        if: github.event_name == 'pull_request'
-        run: |
-          echo '::notice::Pull request build: signing ad hoc. Automation grants will reset after updates.'
-          echo 'DWELL_SIGN_IDENTITY=-' >> "$GITHUB_ENV"
-      - name: Import release identity
-        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
-        env:
-          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
-          MACOS_SIGN_P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
-        shell: bash
-        run: |
-          if [ -z "$MACOS_SIGN_P12" ]; then
-            echo "::warning::MACOS_SIGN_P12 is absent. Signing ad hoc; Automation grants will reset after updates."
-            echo 'DWELL_SIGN_IDENTITY=-' >> "$GITHUB_ENV"
-            exit 0
-          fi
-          keychain="$RUNNER_TEMP/dwell-release.keychain-db"
-          password="$(openssl rand -hex 32)"
-          echo "::add-mask::$password"
-          printf '%s' "$MACOS_SIGN_P12" | base64 --decode > "$RUNNER_TEMP/dwell-release.p12"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/dwell-release.p12" -k "$keychain" \
-            -P "$MACOS_SIGN_P12_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
-          /usr/bin/openssl pkcs12 -in "$RUNNER_TEMP/dwell-release.p12" \
-            -passin env:MACOS_SIGN_P12_PASSWORD -clcerts -nokeys -out "$RUNNER_TEMP/dwell-release.pem"
-          # codesign needs an explicit trust anchor for a self-signed identity.
-          sudo security add-trusted-cert -d -r trustRoot -p codeSign "$RUNNER_TEMP/dwell-release.pem"
-          security list-keychains -d user -s "$keychain"
-          security find-identity -v -p codesigning "$keychain" | grep '"Dwell Release"'
-          echo 'DWELL_SIGN_IDENTITY=Dwell Release' >> "$GITHUB_ENV"
-      - name: Build app and disk image
-        shell: bash
-        run: |
-          test "$(uname -m)" = arm64
-          rustup target add aarch64-apple-darwin
-          apps/desktop/macos/bundle.sh
-          mkdir -p "$RUNNER_TEMP/dmg" dist
-          ditto 'apps/desktop/macos/build/Dwell.app' "$RUNNER_TEMP/dmg/Dwell.app"
-          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
-          for attempt in 1 2 3; do
-            if hdiutil create -volname 'Dwell' -srcfolder "$RUNNER_TEMP/dmg" \
-              -format UDZO -ov "dist/Dwell-$VERSION-arm64.dmg"; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            echo "::notice::Disk image creation failed; retrying in 5 seconds."
-            sleep 5
-          done
-      - name: Remove release identity
-        if: always()
-        timeout-minutes: 2
-        shell: bash
-        # The trust setting stays: removing it waits on an authorization prompt no one can answer,
-        # and the hosted runner VM is discarded after the job anyway.
-        run: |
-          if [ -f "$RUNNER_TEMP/dwell-release.keychain-db" ]; then
-            security delete-keychain "$RUNNER_TEMP/dwell-release.keychain-db"
-          fi
-          rm -f "$RUNNER_TEMP/dwell-release.p12" "$RUNNER_TEMP/dwell-release.pem"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-arm64
-          path: dist/*.dmg
-          if-no-files-found: error
-          compression-level: 0
 
   android:
     needs: version
@@ -337,7 +246,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [macos, android, arch, deb, appimage]
+    needs: [android, arch, deb, appimage]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -349,13 +258,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Prepare installer and checksums
-        run: |
-          cp packaging/install.sh apps/desktop/linux/data/icons/dev.cravenceiling.Dwell.svg dist/
-          (cd dist && sha256sum ./*.dmg ./*.apk ./*.pkg.tar.zst ./*.deb ./*.AppImage install.sh dev.cravenceiling.Dwell.svg | sed 's|  ./|  |' > SHA256SUMS)
+      # A Mac adds the DMG with apps/desktop/macos/release.sh, before or after this job.
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/*.dmg dist/*.apk dist/*.pkg.tar.zst dist/*.deb dist/*.AppImage dist/install.sh dist/dev.cravenceiling.Dwell.svg dist/SHA256SUMS --verify-tag --title "$TAG" --generate-notes
+        run: scripts/upload-release.sh "$TAG" dist/*.apk dist/*.pkg.tar.zst dist/*.deb dist/*.AppImage packaging/install.sh apps/desktop/linux/data/icons/dev.cravenceiling.Dwell.svg
