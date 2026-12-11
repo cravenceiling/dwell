@@ -74,9 +74,13 @@ done
 
 # The menu bar image is a template: macOS uses only its alpha. The mark sits on a 64-unit grid,
 # so 30 px (15 pt at 2x) puts every edge on a whole pixel.
-grep -v '<rect width="1024" height="1024"' "$master" \
-  | sed 's/viewBox="0 0 1024 1024"/viewBox="192 192 640 640"/; s/fill="#[0-9a-fA-F]*"/fill="#000"/g' \
-  > "$work/menubar.svg"
+glyph() {
+  grep -v '<rect width="1024" height="1024"' "$master" \
+    | sed "s/viewBox=\"0 0 1024 1024\"/width=\"16\" height=\"16\" viewBox=\"192 192 640 640\"/; s/fill=\"#[0-9a-fA-F]*\"/fill=\"$1\"/g"
+}
+glyph '#000' > "$work/menubar.svg"
 rsvg-convert -w 30 -h 30 "$work/menubar.svg" -o "$repo/apps/desktop/macos/MenuBarIcon.png"
+# Linux tray hosts recolor -symbolic icons drawn in GTK's #bebebe to match the panel.
+glyph '#bebebe' > "$repo/apps/desktop/linux/data/icons/dwell-symbolic.svg"
 
 echo 'Generated the macOS, Linux and extension icons from apps/desktop/icon/dwell.svg.'
