@@ -84,7 +84,7 @@ apps/desktop/target/debug/dwell --demo --window fatal --scene db-error --snap /t
 
 `snapshot.sh` captures every registered scene in `apps/desktop/screenshots/macos/` or `linux/`. Settings scenes belong to `dash`; only the panel and fatal scenes need another `--window`. It also captures light and small day views. Inspect each image for clipping, hover placement, focus rings and readable labels. Per-OS screenshots account for font rendering differences; no pixel comparison is required.
 
-Headless commands always use demo data and skip tracking, the listener, timers and single-instance claims. The demo day is 28 October 2026 with four earlier Wednesdays; other days are empty. Demo scenes expect 13h 50m of wall time, 14h 15m of device time and a 47-minute weekday comparison. Settings trees must hide the full sync code until revealed.
+Headless commands always use demo data and skip tracking, the listener, timers and single-instance claims. The demo day is 28 October 2026. Every day from Monday 19 October to Sunday 1 November has data, as do four earlier Wednesdays; other days, such as 12 October, are empty. The demo seeds three goals: 9h total, 1h Instagram and 30m youtube.com. Demo scenes expect 13h 50m of wall time, 14h 15m of device time and a 47-minute weekday comparison. Settings trees must hide the full sync code until revealed.
 
 ## Manual checks and coverage limits
 

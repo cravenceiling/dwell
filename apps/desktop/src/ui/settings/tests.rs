@@ -255,6 +255,12 @@ impl crate::store::Store for FailOnce {
     fn sync_now(&self) -> Result<dwell_core::SyncReport, dwell_core::DwellError> {
         self.demo.sync_now()
     }
+    fn goals(&self) -> Result<Vec<dwell_core::Goal>, dwell_core::DwellError> {
+        self.demo.goals()
+    }
+    fn set_goals(&self, g: Vec<dwell_core::Goal>) -> Result<(), dwell_core::DwellError> {
+        self.demo.set_goals(g)
+    }
 }
 
 #[test]

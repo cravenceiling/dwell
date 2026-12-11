@@ -6,7 +6,8 @@ use crate::app::Shared;
 use crate::demo::Demo;
 use crate::ui::cells::{self, Measure};
 use crate::ui::dash_view;
-use dwell_core::{DayItem, ItemKind, Session};
+use crate::ui::goals;
+use dwell_core::{DayItem, Goal, GoalTarget, ItemKind, Session};
 use jiff::civil::date;
 use jiff::tz::TimeZone;
 use rune::{Env, Mods, Runtime};
@@ -492,4 +493,678 @@ fn settings_on_a_configured_store_shows_on_and_never_offers_create() {
     rt.pointer_up(x, y);
     settle(&mut rt, 0.4);
     assert_on(&rt);
+}
+
+fn press(rt: &mut Runtime<Dash>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt, 0.4);
+}
+
+fn goal(target: GoalTarget, daily_limit_ms: i64) -> Goal {
+    Goal {
+        target,
+        daily_limit_ms,
+    }
+}
+
+fn limits(rt: &Runtime<Dash>) -> Vec<i64> {
+    rt.state.goals.iter().map(|g| g.daily_limit_ms).collect()
+}
+
+/// The demo seeds three goals; these tests start from none.
+fn without_goals(rt: &mut Runtime<Dash>) {
+    rt.update(|d, _| {
+        d.shared.store.set_goals(Vec::new()).unwrap();
+        d.goals.clear();
+    });
+}
+
+#[test]
+fn goals_open_from_the_menu_and_close_on_escape() {
+    let mut rt = runtime((1280.0, 800.0));
+    without_goals(&mut rt);
+    press(&mut rt, "menu-button");
+    let item = rt
+        .elements()
+        .into_iter()
+        .rfind(|e| e.text.as_deref() == Some("Goals…") && !e.exiting)
+        .unwrap();
+    let (x, y) = (
+        item.rect[0] + item.rect[2] / 2.0,
+        item.rect[1] + item.rect[3] / 2.0,
+    );
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt, 0.4);
+    assert_eq!(rt.state.overlay, Overlay::Goals);
+    assert!(rt.find("goals-empty").is_some());
+    key(&mut rt, Key::Escape, false);
+    assert_eq!(rt.state.overlay, Overlay::None);
+}
+
+#[test]
+fn adding_a_goal_starts_at_the_rounded_up_time_and_saves() {
+    let mut rt = runtime((1280.0, 800.0));
+    without_goals(&mut rt);
+    rt.update(|d, _| goals::open(d));
+    settle(&mut rt, 0.4);
+    press(&mut rt, "goal-add-trigger");
+    press(&mut rt, "option0");
+    assert_eq!(
+        rt.state.goals,
+        vec![goal(GoalTarget::Total, 3_600_000)],
+        "Screen time starts at 1h"
+    );
+    press(&mut rt, "goal-add-trigger");
+    press(&mut rt, "option0");
+    // Xcode took 6h 5m on the demo day, which rounds up to 6h 15m.
+    let xcode = goal(
+        GoalTarget::App {
+            app_key: "com.apple.dt.Xcode".into(),
+            name: "Xcode".into(),
+        },
+        22_500_000,
+    );
+    assert_eq!(rt.state.goals[1], xcode);
+    assert_eq!(rt.state.shared.store.goals().unwrap(), rt.state.goals);
+    assert!(rt.find("goals-empty").is_none());
+}
+
+#[test]
+fn the_limit_steps_by_5_minutes_under_an_hour_and_15_above() {
+    for (from, up, to) in [
+        (3_300_000, true, 3_600_000),
+        (3_600_000, true, 4_500_000),
+        (4_500_000, false, 3_600_000),
+        (3_600_000, false, 3_300_000),
+        (300_000, false, 300_000),
+        (86_100_000, true, 86_400_000),
+        (86_400_000, true, 86_400_000),
+        (60_000, true, 360_000),
+    ] {
+        assert_eq!(goals::stepped(from, up), to, "{from} up={up}");
+    }
+    let mut rt = runtime((1280.0, 800.0));
+    let total = goal(GoalTarget::Total, 3_600_000);
+    rt.update(move |d, _| {
+        d.goals = vec![total];
+        goals::open(d);
+    });
+    settle(&mut rt, 0.4);
+    press(&mut rt, "goal-0-more");
+    assert_eq!(limits(&rt), [4_500_000]);
+    press(&mut rt, "goal-0-less");
+    press(&mut rt, "goal-0-less");
+    assert_eq!(limits(&rt), [3_300_000]);
+    assert_eq!(
+        rt.state.shared.store.goals().unwrap()[0].daily_limit_ms,
+        3_300_000
+    );
+    rt.update(|d, _| d.goals[0].daily_limit_ms = 300_000);
+    settle(&mut rt, 0.4);
+    press(&mut rt, "goal-0-less");
+    assert_eq!(limits(&rt), [300_000], "stops at 5 minutes");
+}
+
+#[test]
+fn removing_a_goal_leaves_the_others() {
+    let mut rt = runtime((1280.0, 800.0));
+    let (total, site) = (
+        goal(GoalTarget::Total, 3_600_000),
+        goal(
+            GoalTarget::Site {
+                domain: "youtube.com".into(),
+            },
+            1_800_000,
+        ),
+    );
+    rt.update(move |d, _| {
+        d.goals = vec![total, site];
+        goals::open(d);
+    });
+    settle(&mut rt, 0.4);
+    press(&mut rt, "goal-0-remove");
+    assert_eq!(limits(&rt), [1_800_000]);
+    assert_eq!(rt.state.shared.store.goals().unwrap(), rt.state.goals);
+    press(&mut rt, "goal-0-remove");
+    assert!(rt.state.goals.is_empty());
+    assert!(rt.find("goals-empty").is_some());
+}
+
+#[test]
+fn candidates_skip_targets_that_have_goals() {
+    let rt = runtime((1280.0, 800.0));
+    let detail = &rt.state.loaded().unwrap().detail;
+    let names = |goals: &[Goal]| -> Vec<String> {
+        goals::candidates(goals, detail)
+            .iter()
+            .map(|c| goals::name(&c.goal.target).to_owned())
+            .collect()
+    };
+    let all = names(&[]);
+    assert_eq!(all[0], "Screen time");
+    assert_eq!(
+        all,
+        [
+            "Screen time",
+            "Xcode",
+            "Instagram",
+            "YouTube",
+            "github.com",
+            "Messages",
+            "Visual Studio Code",
+            "Slack",
+            "youtube.com",
+            "news.ycombinator.com",
+            "Mail",
+            "Terminal",
+            "Chrome"
+        ],
+        "Screen time, then the top 12 apps and sites by time on all devices"
+    );
+    let some = names(&[
+        goal(GoalTarget::Total, 3_600_000),
+        goal(
+            GoalTarget::App {
+                app_key: "com.apple.dt.Xcode".into(),
+                // An app renamed since the goal was made is still the same goal.
+                name: "Xcode IDE".into(),
+            },
+            3_600_000,
+        ),
+        goal(
+            GoalTarget::Site {
+                domain: "github.com".into(),
+            },
+            3_600_000,
+        ),
+    ]);
+    assert_eq!(&some[..3], ["Instagram", "YouTube", "Messages"]);
+    assert!(
+        !some
+            .iter()
+            .any(|n| n == "Screen time" || n == "Xcode" || n == "github.com")
+    );
+}
+
+/// A store whose goals can't be written.
+struct RejectGoals(Demo);
+
+impl crate::store::Store for RejectGoals {
+    fn day(&self, q: dwell_core::DayQuery) -> Result<DayDetail, dwell_core::DwellError> {
+        Ok(self.0.day(q))
+    }
+    fn summary(
+        &self,
+        q: dwell_core::SummaryQuery,
+    ) -> Result<dwell_core::Summary, dwell_core::DwellError> {
+        Ok(self.0.summary(q))
+    }
+    fn new_sync_code(&self) -> String {
+        self.0.new_sync_code()
+    }
+    fn sync_config(&self) -> Result<Option<dwell_core::SyncConfig>, dwell_core::DwellError> {
+        self.0.sync_config()
+    }
+    fn set_sync_config(
+        &self,
+        c: Option<dwell_core::SyncConfig>,
+    ) -> Result<(), dwell_core::DwellError> {
+        self.0.set_sync_config(c)
+    }
+    fn sync_now(&self) -> Result<dwell_core::SyncReport, dwell_core::DwellError> {
+        self.0.sync_now()
+    }
+    fn goals(&self) -> Result<Vec<Goal>, dwell_core::DwellError> {
+        self.0.goals()
+    }
+    fn set_goals(&self, _: Vec<Goal>) -> Result<(), dwell_core::DwellError> {
+        Err(dwell_core::DwellError::Storage("read only".into()))
+    }
+}
+
+#[test]
+fn a_failed_save_shows_the_error_and_restores_the_saved_goals() {
+    let mut shared = shared();
+    let demo = Demo::with_timezone(new_york());
+    demo.goals.lock().unwrap().clear();
+    Arc::get_mut(&mut shared).unwrap().store = Arc::new(RejectGoals(demo));
+    let mut dash = Dash::new(shared, date(2026, 10, 28));
+    dash.load_now();
+    let mut rt = Runtime::new(dash, dash_view::view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.update(|d, _| goals::open(d));
+    settle(&mut rt, 0.4);
+    press(&mut rt, "goal-add-trigger");
+    press(&mut rt, "option0");
+    assert!(rt.state.goals.is_empty(), "the list is read back");
+    assert_eq!(
+        rt.state.goals_editor.error.as_deref(),
+        Some("Dwell couldn't read its database. read only")
+    );
+    assert!(rt.find("goals-error").is_some());
+}
+
+fn week_runtime() -> Runtime<Dash> {
+    let mut rt = runtime((1280.0, 800.0));
+    press(&mut rt, "mode-week");
+    rt
+}
+
+fn week_of(rt: &Runtime<Dash>) -> Date {
+    rt.state.week_loaded().unwrap().monday
+}
+
+#[test]
+fn switching_modes_keeps_the_selected_day() {
+    let mut rt = week_runtime();
+    assert_eq!(rt.state.mode, Mode::Week);
+    assert_eq!(rt.state.selected, date(2026, 10, 28));
+    assert_eq!(week_of(&rt), date(2026, 10, 26));
+    assert_eq!(rt.state.week_loaded().unwrap().report.wall_ms, 261_507_000);
+    press(&mut rt, "mode-day");
+    assert_eq!(rt.state.mode, Mode::Day);
+    assert_eq!(rt.state.selected, date(2026, 10, 28));
+    assert_eq!(rt.state.loaded().unwrap().detail.wall_ms, 49_800_000);
+}
+
+#[test]
+fn the_week_steps_with_the_keys_and_stops_at_the_current_week() {
+    let mut rt = week_runtime();
+    key(&mut rt, Key::Left, true);
+    assert_eq!(rt.state.selected, date(2026, 10, 21));
+    assert_eq!(week_of(&rt), date(2026, 10, 19));
+    key(&mut rt, Key::Left, true);
+    assert_eq!(week_of(&rt), date(2026, 10, 12));
+    // Only a Wednesday of that week has demo data.
+    assert_eq!(rt.state.week_loaded().unwrap().report.wall_ms, 46_980_000);
+    key(&mut rt, Key::Right, true);
+    key(&mut rt, Key::Right, true);
+    assert_eq!(rt.state.selected, date(2026, 10, 28));
+    assert_eq!(week_of(&rt), date(2026, 10, 26));
+
+    let today = day::today(&new_york());
+    rt.update(move |d, _| d.selected = day::step(today, -7));
+    key(&mut rt, Key::Right, true);
+    assert_eq!(rt.state.selected, today, "the weekday is capped at today");
+    key(&mut rt, Key::Right, true);
+    assert_eq!(rt.state.selected, today, "never past the current week");
+    assert!(rt.find("week-today").is_none());
+    assert!(rt.find("week-next").is_some());
+}
+
+#[test]
+fn pressing_a_bar_opens_that_day() {
+    let mut rt = week_runtime();
+    press(&mut rt, "week-bar-0");
+    assert_eq!(rt.state.mode, Mode::Day);
+    assert_eq!(rt.state.selected, date(2026, 10, 26));
+    assert_eq!(
+        rt.state.loaded().unwrap().query,
+        day::query(date(2026, 10, 26), &new_york())
+    );
+    press(&mut rt, "mode-week");
+    press(&mut rt, "week-bar-6");
+    assert_eq!(rt.state.selected, date(2026, 11, 1));
+    assert!(rt.find("headline").is_some());
+}
+
+#[test]
+fn an_item_row_opens_its_busiest_day() {
+    let mut rt = week_runtime();
+    let w = rt.state.week_loaded().unwrap();
+    assert_eq!(w.report.items[0].name, "Xcode");
+    let busiest = w.report.items[0]
+        .daily_ms
+        .iter()
+        .enumerate()
+        .rev()
+        .max_by_key(|(_, ms)| **ms)
+        .unwrap()
+        .0;
+    press(&mut rt, "week-item-0");
+    assert_eq!(rt.state.mode, Mode::Day);
+    assert_eq!(
+        rt.state.selected,
+        day::step(date(2026, 10, 26), busiest as i32)
+    );
+}
+
+#[test]
+fn changing_goals_rebuilds_the_report_without_a_reload() {
+    let mut rt = week_runtime();
+    let generation = rt.state.generation;
+    let limit = |rt: &Runtime<Dash>| -> Vec<i64> {
+        let report = &rt.state.week_loaded().unwrap().report;
+        report.goals.iter().map(|g| g.goal.daily_limit_ms).collect()
+    };
+    assert_eq!(limit(&rt), [32_400_000, 3_600_000, 1_800_000]);
+    press(&mut rt, "edit-goals");
+    assert_eq!(rt.state.overlay, Overlay::Goals);
+    press(&mut rt, "goal-0-more");
+    assert_eq!(limit(&rt), [33_300_000, 3_600_000, 1_800_000]);
+    press(&mut rt, "goal-1-remove");
+    assert_eq!(limit(&rt), [33_300_000, 1_800_000]);
+    assert_eq!(rt.state.generation, generation, "no reload");
+    key(&mut rt, Key::Escape, false);
+    assert!(rt.find("week-goal-1").is_some());
+    assert!(rt.find("week-goal-2").is_none());
+}
+
+#[test]
+fn week_candidates_come_from_the_week() {
+    let mut rt = week_runtime();
+    without_goals(&mut rt);
+    let report = &rt.state.week_loaded().unwrap().report;
+    let list = goals::week_candidates(&[], report);
+    let names: Vec<_> = list
+        .iter()
+        .take(4)
+        .map(|c| {
+            (
+                goals::name(&c.goal.target),
+                c.goal.daily_limit_ms,
+                c.spent_ms,
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Screen time", 3_600_000, 37_358_142),
+            ("Xcode", 15_300_000, 14_693_571),
+            ("Instagram", 5_400_000, 4_902_857),
+            ("YouTube", 5_400_000, 4_525_714),
+        ]
+    );
+    rt.update(|d, _| goals::open(d));
+    settle(&mut rt, 0.4);
+    press(&mut rt, "goal-add-trigger");
+    press(&mut rt, "option1");
+    assert_eq!(rt.state.goals[0].daily_limit_ms, 15_300_000);
+}
+
+#[test]
+fn an_unchanged_week_reload_updates_day_dependent_goal_progress() {
+    let mut rt = week_runtime();
+    rt.update(|d, tx| {
+        let loaded = Dash::read_week(&d.shared, week::monday(d.selected)).unwrap();
+        let WeekLoad::Ready(w) = &mut d.week else {
+            panic!("week not loaded");
+        };
+        // Model a report left over from before the week began, with no new tracking data.
+        Arc::make_mut(w).report = week::report(
+            w.monday,
+            day::step(w.monday, -1),
+            &w.days,
+            &w.previous,
+            &d.goals,
+        );
+        assert!(d.apply_week_load(d.generation, Ok(loaded), tx));
+        let w = d.week_loaded().unwrap();
+        assert_eq!(
+            w.report,
+            week::report(
+                w.monday,
+                day::today(&d.shared.tz),
+                &w.days,
+                &w.previous,
+                &d.goals,
+            )
+        );
+    });
+}
+
+#[test]
+fn empty_weeks_keep_goals_and_describe_the_selected_week() {
+    for current in [false, true] {
+        let mut rt = week_runtime();
+        let today = day::today(&new_york());
+        let monday = if current {
+            week::monday(today)
+        } else {
+            date(2026, 9, 21)
+        };
+        rt.update(move |d, tx| {
+            d.selected = monday;
+            let mut loaded = Dash::read_week(&d.shared, monday).unwrap();
+            if !current {
+                assert_eq!(
+                    loaded.report.wall_ms, 0,
+                    "the empty-week scene has no demo time"
+                );
+            }
+            for day in &mut loaded.days {
+                day.wall_ms = 0;
+                day.device_ms = 0;
+                day.devices.clear();
+            }
+            assert!(d.apply_week_load(d.generation, Ok(loaded), tx));
+        });
+        settle(&mut rt, 0.4);
+        assert_eq!(rt.state.week_loaded().unwrap().report.wall_ms, 0);
+        assert!(rt.find("week-goals").is_some());
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.text.as_deref()
+            == Some(if current {
+                "Nothing recorded yet this week."
+            } else {
+                "Nothing was recorded between Monday and Sunday."
+            })));
+        assert!(elements.iter().any(|e| e.text.as_deref()
+            == Some(if current {
+                "No screen time recorded this week"
+            } else {
+                "No screen time recorded that week"
+            })));
+        assert!(elements.iter().any(|e| e.text.as_deref()
+            == Some(if current {
+                "No days yet"
+            } else {
+                "No days recorded"
+            })));
+        let headline = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("headline"))
+            .unwrap();
+        assert_eq!(
+            headline.label.as_deref(),
+            Some(if current {
+                "0 minutes of screen time this week"
+            } else {
+                "0 minutes of screen time in the week of 21 September"
+            })
+        );
+        press(&mut rt, "edit-goals");
+        assert_eq!(rt.state.overlay, Overlay::Goals);
+    }
+}
+
+#[test]
+fn a_week_rollover_shows_loading_until_the_new_report_arrives() {
+    use crate::app::Handles;
+    use crate::ui::{fatal, panel};
+    use rune::{App, AppSpec};
+
+    let mut rt = week_runtime();
+    let today = day::today(&new_york());
+    let sunday = day::step(week::monday(today), -1);
+    rt.update(move |d, _| {
+        d.selected = sunday;
+        d.load_now();
+        d.observed_today = sunday;
+    });
+    let dash_app = App::new(AppSpec::new(
+        "Dwell",
+        (1280.0, 800.0),
+        || unreachable!(),
+        dash_view::view,
+    ));
+    let panel_app = App::new(AppSpec::new(
+        "Dwell",
+        panel::SIZE,
+        || unreachable!(),
+        panel::view,
+    ));
+    let fatal_app = App::new(AppSpec::new(
+        "Dwell",
+        fatal::SIZE,
+        fatal::Fatal::default,
+        fatal::view,
+    ));
+    assert!(
+        rt.state
+            .shared
+            .ui
+            .set(Handles {
+                dash: dash_app.handle(),
+                panel: panel_app.handle(),
+                fatal: fatal_app.handle(),
+            })
+            .is_ok()
+    );
+    assert!(rt.update_if(|d, tx| d.refresh(tx)));
+    assert_eq!(rt.state.selected, today);
+    assert!(matches!(rt.state.week, WeekLoad::Loading));
+    settle(&mut rt, 0.4);
+    assert!(rt.find("loading-headline").is_some());
+    assert!(rt.find("headline").is_none());
+    rt.update(|d, tx| {
+        let next = Dash::read_week(&d.shared, week::monday(d.selected)).unwrap();
+        assert!(d.apply_week_load(d.generation, Ok(next), tx));
+    });
+    assert_eq!(week_of(&rt), week::monday(today));
+}
+
+#[test]
+fn advancing_comparison_bounds_does_not_recommit_but_changed_totals_do() {
+    let mut rt = week_runtime();
+    rt.update(|d, tx| {
+        let WeekLoad::Ready(current) = &d.week else {
+            panic!("no week")
+        };
+        let before = current.clone();
+        let mut loaded = (**current).clone();
+        loaded.previous[2].end_ms += 12_345;
+        assert!(!d.apply_week_load(d.generation, Ok(loaded.clone()), tx));
+        let WeekLoad::Ready(after) = &d.week else {
+            panic!("no week")
+        };
+        assert!(
+            Arc::ptr_eq(&before, after),
+            "unchanged display keeps the loaded report"
+        );
+        let previous_wall = before.report.previous_wall_ms.unwrap();
+        let item_previous = before.report.items[0].previous_ms;
+        loaded.previous[0].wall_ms += 60_000;
+        let key = &before.report.items[0].key;
+        let item = loaded
+            .previous
+            .iter_mut()
+            .flat_map(|day| &mut day.devices)
+            .flat_map(|device| &mut device.items)
+            .find(|item| &item.key == key)
+            .unwrap();
+        item.total_ms += 30_000;
+        assert!(d.apply_week_load(d.generation, Ok(loaded), tx));
+        let report = &d.week_loaded().unwrap().report;
+        assert_eq!(report.previous_wall_ms, Some(previous_wall + 60_000));
+        assert_eq!(report.items[0].previous_ms, item_previous + 30_000);
+    });
+}
+
+#[test]
+fn the_goal_picker_stops_at_fifty_and_returns_after_removing_one() {
+    let mut rt = runtime((1280.0, 800.0));
+    rt.update(|d, _| {
+        d.goals = (0..49)
+            .map(|n| {
+                goal(
+                    GoalTarget::Site {
+                        domain: format!("{n}.example"),
+                    },
+                    300_000,
+                )
+            })
+            .collect();
+        d.shared.store.set_goals(d.goals.clone()).unwrap();
+        goals::open(d);
+    });
+    settle(&mut rt, 0.4);
+    press(&mut rt, "goal-add-trigger");
+    press(&mut rt, "option0");
+    assert_eq!(rt.state.goals.len(), 50);
+    assert_eq!(rt.state.shared.store.goals().unwrap().len(), 50);
+    assert!(rt.state.goals_editor.error.is_none());
+    press(&mut rt, "goal-add-trigger");
+    assert!(!rt.state.goals_editor.picking);
+    assert!(rt.find("option0").is_none());
+    press(&mut rt, "goal-0-remove");
+    assert_eq!(rt.state.goals.len(), 49);
+    press(&mut rt, "goal-add-trigger");
+    assert!(rt.state.goals_editor.picking);
+    assert!(rt.find("option0").is_some());
+}
+
+#[test]
+fn goal_names_follow_the_week_and_dots_name_their_days() {
+    let mut rt = week_runtime();
+    rt.update(|d, _| {
+        d.goals = vec![
+            goal(
+                GoalTarget::App {
+                    app_key: "com.apple.dt.Xcode".into(),
+                    name: "Old Xcode".into(),
+                },
+                3_600_000,
+            ),
+            goal(
+                GoalTarget::App {
+                    app_key: "gone".into(),
+                    name: "Stored name".into(),
+                },
+                300_000,
+            ),
+        ];
+        d.rebuild_report();
+    });
+    settle(&mut rt, 0.4);
+    let report = &rt.state.week_loaded().unwrap().report;
+    assert_eq!(goals::name(&report.goals[0].goal.target), "Xcode");
+    assert_eq!(goals::name(&report.goals[1].goal.target), "Stored name");
+    let labels: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("week-goal-1-day-"))
+        })
+        .filter_map(|e| e.label)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Monday, met",
+            "Tuesday, met",
+            "Wednesday, met",
+            "Thursday, met",
+            "Friday, met",
+            "Saturday, met",
+            "Sunday, met"
+        ]
+    );
+    let accessibility = rt.accessibility_json().to_string();
+    assert!(accessibility.contains("Monday, met"));
+    assert!(accessibility.contains("Sunday, met"));
+    assert!(accessibility.contains("Monday, over the limit"));
+    press(&mut rt, "edit-goals");
+    let label = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("goal-0"))
+        .unwrap()
+        .label;
+    assert_eq!(label.as_deref(), Some("Xcode, 1 hour 0 minutes"));
 }

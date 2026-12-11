@@ -189,8 +189,8 @@ mod tests {
             Some("1m more than a usual Monday")
         );
         let tz = TimeZone::UTC;
-        let empty = Demo::with_timezone(tz.clone()).day(day::query(date(2026, 10, 29), &tz));
-        assert_eq!(day_sentence(&empty, Some(100), "Thursday", &tz), "");
+        let empty = Demo::with_timezone(tz.clone()).day(day::query(date(2026, 10, 12), &tz));
+        assert_eq!(day_sentence(&empty, Some(100), "Monday", &tz), "");
         assert_eq!(
             details_lines(&empty, &tz),
             [

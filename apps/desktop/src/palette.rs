@@ -1,7 +1,7 @@
 //! Direction B: jewel gradients, whole-day Oklab separation and uniform hover depth.
 
 use crate::colors::{self, Lch, Rgb, cusp, fit, lch, max_chroma};
-use crate::icons::Seeds;
+use crate::icons::{Icon, Seeds};
 use dwell_core::{DayDetail, ItemKind};
 use std::collections::HashMap;
 
@@ -35,6 +35,9 @@ impl TileStyle {
 pub struct Palette {
     /// Per item key, `[dark, light]`. Normal stops match; dimmed stops and ink follow the page.
     pub styles: HashMap<String, [TileStyle; 2]>,
+    /// Per item key, the apps whose icon was found. Demo data has none, so its screenshots don't
+    /// depend on the apps installed.
+    pub icons: HashMap<String, Icon>,
 }
 
 impl Palette {
@@ -52,6 +55,7 @@ impl Palette {
         }
         let mut ranked: Vec<_> = ranked.into_iter().collect();
         ranked.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
+        let mut icons = HashMap::new();
         let candidates: Vec<_> = ranked
             .into_iter()
             .map(|(key, (_, item))| {
@@ -60,9 +64,15 @@ impl Palette {
                 } else if item.kind == ItemKind::Site {
                     colors::hashed(&key)
                 } else {
-                    seeds
-                        .get_or_spawn(&item.app_key, &item.app_ids, on_seed.clone())
-                        .unwrap_or_else(|| colors::hashed(&key))
+                    match seeds.get_or_spawn(&item.app_key, &item.app_ids, on_seed.clone()) {
+                        Some(found) => {
+                            if let Some(icon) = found.icon {
+                                icons.insert(key.clone(), icon);
+                            }
+                            found.seed
+                        }
+                        None => colors::hashed(&key),
+                    }
                 };
                 (key, candidates(seed))
             })
@@ -85,7 +95,12 @@ impl Palette {
                     )
                 })
                 .collect(),
+            icons,
         }
+    }
+
+    pub fn icon(&self, key: &str) -> Option<&rune::Pixels> {
+        self.icons.get(key).map(|i| &*i.0)
     }
 
     pub fn style(&self, key: &str, dark: bool) -> TileStyle {
@@ -264,6 +279,7 @@ pub fn dim(color: Lch, dark: bool) -> (Rgb, Rgb) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icons::Found;
     use crate::{day, demo::Demo};
     use jiff::{civil::date, tz::TimeZone};
 
@@ -329,19 +345,24 @@ mod tests {
         let detail = Demo::with_timezone(tz.clone()).day(day::query(date(2026, 10, 28), &tz));
         let seeds = Seeds::default();
         let red = Rgb::hex(0xff0000).lch();
+        let icon = Icon(std::sync::Arc::new(rune::Pixels::new()));
         for item in detail
             .devices
             .iter()
             .flat_map(|d| &d.items)
             .filter(|i| i.kind == ItemKind::App)
         {
-            seeds
-                .0
-                .lock()
-                .unwrap()
-                .insert(item.app_key.clone(), Some(red));
+            seeds.0.lock().unwrap().insert(
+                item.app_key.clone(),
+                Some(Found {
+                    seed: red,
+                    icon: Some(icon.clone()),
+                }),
+            );
         }
         let palette = Palette::build(&detail, &seeds, false, || {});
+        assert_eq!(palette.icons.get("app:com.apple.dt.Xcode"), Some(&icon));
+        assert_eq!(palette.icons.get("site:github.com"), None);
         assert_eq!(
             palette.style("app:com.apple.dt.Xcode", true),
             TileStyle::from_base(candidates(red)[0], true)

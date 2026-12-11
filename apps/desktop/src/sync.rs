@@ -191,7 +191,7 @@ pub fn broadcast(shared: &Arc<Shared>) {
 mod tests {
     use super::*;
     use crate::{demo::Demo, icons, store::Store};
-    use dwell_core::{DayDetail, DayQuery, DwellError, Summary, SummaryQuery};
+    use dwell_core::{DayDetail, DayQuery, DwellError, Goal, Summary, SummaryQuery};
     use std::sync::{
         Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -244,6 +244,12 @@ mod tests {
                 skipped_batches: 0,
                 finished_at_ms: 0,
             })
+        }
+        fn goals(&self) -> Result<Vec<Goal>, DwellError> {
+            Ok(vec![])
+        }
+        fn set_goals(&self, _: Vec<Goal>) -> Result<(), DwellError> {
+            Ok(())
         }
     }
     fn shared(store: Arc<dyn Store>, demo: bool) -> Arc<Shared> {

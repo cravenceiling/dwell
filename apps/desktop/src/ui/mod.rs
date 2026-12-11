@@ -5,10 +5,12 @@ pub mod dash;
 pub mod dash_view;
 pub mod details;
 pub mod fatal;
+pub mod goals;
 pub mod panel;
 pub mod settings;
 pub mod strip;
 pub mod treemap;
+pub mod week_view;
 
 use rune::{Color, TextStyle};
 use rune_kit::{Kit, PaletteSeed};

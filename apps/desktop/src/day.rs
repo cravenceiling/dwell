@@ -86,7 +86,16 @@ pub fn accessible_duration(ms: i64) -> String {
 }
 
 pub fn header_date(date: Date) -> String {
-    let month = [
+    format!(
+        "{}, {} {}",
+        weekday_name(date),
+        date.day(),
+        month_name(date)
+    )
+}
+
+pub fn month_name(date: Date) -> &'static str {
+    [
         "January",
         "February",
         "March",
@@ -99,8 +108,7 @@ pub fn header_date(date: Date) -> String {
         "October",
         "November",
         "December",
-    ][date.month() as usize - 1];
-    format!("{}, {} {month}", weekday_name(date), date.day())
+    ][date.month() as usize - 1]
 }
 
 pub fn weekday_name(date: Date) -> &'static str {

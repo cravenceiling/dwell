@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 mod apps;
 mod day;
 pub use day::{DayDetail, DayItem, DayQuery, DeviceDay, ItemKind, Session};
+mod goals;
+pub use goals::{Goal, GoalTarget, MAX_GOALS, MIN_GOAL_LIMIT_MS};
 mod listener;
 mod store;
 mod summary;
@@ -432,6 +434,21 @@ impl Dwell {
     /// Every device known locally, this one first.
     pub fn devices(&self) -> Result<Vec<DeviceInfo>, DwellError> {
         self.inner.store().devices()
+    }
+
+    /// This device's goals, in the order they were saved.
+    pub fn goals(&self) -> Result<Vec<Goal>, DwellError> {
+        Ok(goals::parse(self.inner.store().meta(goals::META_KEY)?))
+    }
+
+    /// Replaces every goal. An empty list removes them all.
+    pub fn set_goals(&self, goals: Vec<Goal>) -> Result<(), DwellError> {
+        goals::check(&goals)?;
+        let value =
+            (!goals.is_empty()).then(|| serde_json::to_string(&goals).expect("goals serialize"));
+        self.inner
+            .store()
+            .set_meta(goals::META_KEY, value.as_deref())
     }
 
     /// A fresh random sync code for a new account.

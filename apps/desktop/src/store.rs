@@ -2,7 +2,7 @@
 
 use crate::demo::Demo;
 use dwell_core::{
-    DayDetail, DayQuery, Dwell, DwellError, Summary, SummaryQuery, SyncConfig, SyncReport,
+    DayDetail, DayQuery, Dwell, DwellError, Goal, Summary, SummaryQuery, SyncConfig, SyncReport,
 };
 
 pub trait Store: Send + Sync {
@@ -12,6 +12,8 @@ pub trait Store: Send + Sync {
     fn sync_config(&self) -> Result<Option<SyncConfig>, DwellError>;
     fn set_sync_config(&self, config: Option<SyncConfig>) -> Result<(), DwellError>;
     fn sync_now(&self) -> Result<SyncReport, DwellError>;
+    fn goals(&self) -> Result<Vec<Goal>, DwellError>;
+    fn set_goals(&self, goals: Vec<Goal>) -> Result<(), DwellError>;
 }
 
 impl Store for Dwell {
@@ -32,6 +34,12 @@ impl Store for Dwell {
     }
     fn sync_now(&self) -> Result<SyncReport, DwellError> {
         Dwell::sync_now(self)
+    }
+    fn goals(&self) -> Result<Vec<Goal>, DwellError> {
+        Dwell::goals(self)
+    }
+    fn set_goals(&self, goals: Vec<Goal>) -> Result<(), DwellError> {
+        Dwell::set_goals(self, goals)
     }
 }
 
@@ -63,6 +71,13 @@ impl Store for Demo {
             skipped_batches: 0,
             finished_at_ms: now_ms(),
         })
+    }
+    fn goals(&self) -> Result<Vec<Goal>, DwellError> {
+        Ok(self.goals.lock().unwrap().clone())
+    }
+    fn set_goals(&self, goals: Vec<Goal>) -> Result<(), DwellError> {
+        *self.goals.lock().unwrap() = goals;
+        Ok(())
     }
 }
 

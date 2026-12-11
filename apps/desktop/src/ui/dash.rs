@@ -2,9 +2,11 @@
 
 use crate::app::Shared;
 use crate::palette::Palette;
+use crate::ui::goals::{self, Editor};
 use crate::ui::settings::Prefs;
+use crate::week::{self, WeekItem, WeekReport};
 use crate::{day, format, jobs};
-use dwell_core::{DayDetail, DayQuery};
+use dwell_core::{DayDetail, DayItem, DayQuery, DeviceDay, DeviceInfo, Goal, Platform};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use rune::{Chord, Key, KeyEvent, Spring, Tx};
@@ -23,11 +25,13 @@ pub const DRILL: Spring = Spring::new(0.42, 0.12);
 
 pub struct Dash {
     pub shared: Arc<Shared>,
-    /// The day shown.
+    /// The day shown, or the day whose week is shown.
     pub selected: Date,
+    pub mode: Mode,
     /// Today at the last refresh, for the midnight rollover.
     pub observed_today: Date,
     pub load: Load,
+    pub week: WeekLoad,
     /// Banner text, kept until a load succeeds.
     pub error: Option<String>,
     /// Bumped per refresh; results of older ones are dropped.
@@ -47,6 +51,10 @@ pub struct Dash {
     pub overlay: Overlay,
     /// The settings overlay's state, kept across opens.
     pub settings: Prefs,
+    /// The saved daily goals, updated at once when the editor changes one.
+    pub goals: Vec<Goal>,
+    /// The goals overlay's state.
+    pub goals_editor: Editor,
     /// Scenes only: `cx.reduced_motion(true)`.
     pub force_reduced: bool,
 }
@@ -54,6 +62,27 @@ pub struct Dash {
 pub enum Load {
     Loading,
     Ready(Arc<Loaded>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Day,
+    Week,
+}
+
+pub enum WeekLoad {
+    Loading,
+    Ready(Arc<WeekLoaded>),
+}
+
+#[derive(Clone)]
+pub struct WeekLoaded {
+    pub monday: Date,
+    /// Seven entries each, Monday first. Kept so a goal change rebuilds `report` without a read.
+    pub days: Vec<DayDetail>,
+    pub previous: Vec<DayDetail>,
+    pub report: WeekReport,
+    pub palette: Palette,
 }
 
 pub struct Loaded {
@@ -78,6 +107,7 @@ pub enum Overlay {
     About,
     Onboarding,
     Settings,
+    Goals,
 }
 
 impl Dash {
@@ -88,8 +118,10 @@ impl Dash {
         Dash {
             shared,
             selected,
+            mode: Mode::Day,
             observed_today: today,
             load: Load::Loading,
+            week: WeekLoad::Loading,
             error: None,
             generation: 0,
             drill: Drill::Day,
@@ -104,6 +136,8 @@ impl Dash {
                 Overlay::None
             },
             settings: Prefs::new(),
+            goals: Vec::new(),
+            goals_editor: Editor::default(),
             force_reduced: false,
         }
     }
@@ -112,6 +146,21 @@ impl Dash {
         match &self.load {
             Load::Ready(l) => Some(l),
             Load::Loading => None,
+        }
+    }
+
+    pub fn week_loaded(&self) -> Option<&WeekLoaded> {
+        match &self.week {
+            WeekLoad::Ready(w) => Some(w),
+            WeekLoad::Loading => None,
+        }
+    }
+
+    /// The colours of whichever mode is showing.
+    pub fn active_palette(&self) -> Option<&Palette> {
+        match self.mode {
+            Mode::Day => self.loaded().map(|l| &l.palette),
+            Mode::Week => self.week_loaded().map(|w| &w.palette),
         }
     }
 
@@ -138,29 +187,85 @@ impl Dash {
         })
     }
 
-    /// Rebuilds the palette once an icon's colour arrives. False when nothing changed.
+    /// Reads the week of `monday` and the week before it. Blocking, like `read`. The report has
+    /// no goals yet: `apply_week_load` adds them.
+    pub fn read_week(shared: &Shared, monday: Date) -> Result<WeekLoaded, String> {
+        let tz = &shared.tz;
+        let read = |queries: Vec<DayQuery>| {
+            queries
+                .into_iter()
+                .map(|q| {
+                    shared
+                        .store
+                        .day(q)
+                        .map_err(|e| format::error("read the week", &e))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let days = read(week::queries(monday, tz))?;
+        let previous = read(week::previous_queries(monday, Timestamp::now(), tz))?;
+        let report = week::report(monday, day::today(tz), &days, &previous, &[]);
+        Ok(WeekLoaded {
+            monday,
+            palette: week_palette(shared, &report.items),
+            days,
+            previous,
+            report,
+        })
+    }
+
+    /// Rebuilds the palettes once an icon's colour arrives. False when nothing changed.
     pub fn repaint(&mut self) -> bool {
-        let Load::Ready(current) = &self.load else {
+        let mut changed = false;
+        if let Load::Ready(current) = &self.load {
+            let palette = palette(&self.shared, &current.detail);
+            if palette != current.palette {
+                self.load = Load::Ready(Arc::new(Loaded {
+                    query: current.query.clone(),
+                    detail: current.detail.clone(),
+                    usual_ms: current.usual_ms,
+                    palette,
+                }));
+                changed = true;
+            }
+        }
+        if let WeekLoad::Ready(w) = &mut self.week {
+            let palette = week_palette(&self.shared, &w.report.items);
+            if palette != w.palette {
+                Arc::make_mut(w).palette = palette;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Recomputes the report from the stored days for the current goals and today. False when
+    /// nothing changed.
+    pub fn rebuild_report(&mut self) -> bool {
+        let WeekLoad::Ready(w) = &mut self.week else {
             return false;
         };
-        let palette = palette(&self.shared, &current.detail);
-        if palette == current.palette {
+        let today = day::today(&self.shared.tz);
+        let report = week::report(w.monday, today, &w.days, &w.previous, &self.goals);
+        if report == w.report {
             return false;
         }
-        self.load = Load::Ready(Arc::new(Loaded {
-            query: current.query.clone(),
-            detail: current.detail.clone(),
-            usual_ms: current.usual_ms,
-            palette,
-        }));
+        Arc::make_mut(w).report = report;
         true
     }
 
     /// Scenes: load on the spot, with no event loop to deliver a background result.
     pub fn load_now(&mut self) {
-        match Dash::read(&self.shared, self.selected) {
-            Ok(l) => self.load = Load::Ready(Arc::new(l)),
-            Err(e) => self.error = Some(e),
+        goals::load(self);
+        match self.mode {
+            Mode::Day => match Dash::read(&self.shared, self.selected) {
+                Ok(l) => self.load = Load::Ready(Arc::new(l)),
+                Err(e) => self.error = Some(e),
+            },
+            Mode::Week => match Dash::read_week(&self.shared, week::monday(self.selected)) {
+                Ok(w) => self.commit_week(w),
+                Err(e) => self.error = Some(e),
+            },
         }
     }
 
@@ -170,6 +275,9 @@ impl Dash {
         let mut changed = false;
         if today != self.observed_today {
             if self.selected == self.observed_today {
+                if week::monday(self.selected) != week::monday(today) {
+                    self.week = WeekLoad::Loading;
+                }
                 self.selected = today;
                 self.reset_day();
                 changed = true;
@@ -178,17 +286,33 @@ impl Dash {
         }
         self.generation += 1;
         let generation = self.generation;
+        changed |= goals::load(self);
+        let (shared, selected) = (self.shared.clone(), self.selected);
         let Some(ui) = self.shared.ui.get() else {
             // No windows (tests): load in place.
-            let result = Dash::read(&self.shared, self.selected);
-            return self.apply_load(generation, result, tx) || changed;
+            return match self.mode {
+                Mode::Day => {
+                    let result = Dash::read(&shared, selected);
+                    self.apply_load(generation, result, tx)
+                }
+                Mode::Week => {
+                    let result = Dash::read_week(&shared, week::monday(selected));
+                    self.apply_week_load(generation, result, tx)
+                }
+            } || changed;
         };
-        let (shared, selected) = (self.shared.clone(), self.selected);
-        jobs::spawn(
-            ui.dash.clone(),
-            move || Dash::read(&shared, selected),
-            move |d: &mut Dash, result, tx| d.apply_load(generation, result, tx),
-        );
+        match self.mode {
+            Mode::Day => jobs::spawn(
+                ui.dash.clone(),
+                move || Dash::read(&shared, selected),
+                move |d: &mut Dash, result, tx| d.apply_load(generation, result, tx),
+            ),
+            Mode::Week => jobs::spawn(
+                ui.dash.clone(),
+                move || Dash::read_week(&shared, week::monday(selected)),
+                move |d: &mut Dash, result, tx| d.apply_week_load(generation, result, tx),
+            ),
+        }
         changed
     }
 
@@ -203,11 +327,7 @@ impl Dash {
             return false;
         }
         let loaded = match result {
-            Err(e) => {
-                let changed = self.error.as_ref() != Some(&e);
-                self.error = Some(e);
-                return changed;
-            }
+            Err(e) => return self.fail(e),
             Ok(l) => l,
         };
         let had_error = self.error.take().is_some();
@@ -217,7 +337,8 @@ impl Dash {
             && current.usual_ms == loaded.usual_ms
             && current.palette == loaded.palette
         {
-            return had_error;
+            // Same data, but today may have moved past midnight.
+            return self.rebuild_report() || had_error;
         }
         let detail = &loaded.detail;
         let device = |id: &str| detail.devices.iter().find(|d| d.device.id == id);
@@ -246,6 +367,57 @@ impl Dash {
         true
     }
 
+    /// The week mirror of `apply_load`.
+    pub fn apply_week_load(
+        &mut self,
+        generation: u64,
+        result: Result<WeekLoaded, String>,
+        tx: &mut Tx,
+    ) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        let loaded = match result {
+            Err(e) => return self.fail(e),
+            Ok(mut w) => {
+                w.report = week::report(
+                    w.monday,
+                    day::today(&self.shared.tz),
+                    &w.days,
+                    &w.previous,
+                    &self.goals,
+                );
+                w
+            }
+        };
+        let had_error = self.error.take().is_some();
+        if let WeekLoad::Ready(current) = &self.week
+            && current.monday == loaded.monday
+            && current.days == loaded.days
+            // Comparison query bounds advance with the clock; only report data is displayed.
+            && current.report == loaded.report
+            && current.palette == loaded.palette
+        {
+            return self.rebuild_report() || had_error;
+        }
+        if matches!(self.week, WeekLoad::Loading) {
+            tx.instant();
+        }
+        self.commit_week(loaded);
+        true
+    }
+
+    fn commit_week(&mut self, loaded: WeekLoaded) {
+        self.week = WeekLoad::Ready(Arc::new(loaded));
+        self.rebuild_report();
+    }
+
+    fn fail(&mut self, e: String) -> bool {
+        let changed = self.error.as_ref() != Some(&e);
+        self.error = Some(e);
+        changed
+    }
+
     fn reset_day(&mut self) {
         self.drill = Drill::Day;
         self.hovered = None;
@@ -266,6 +438,46 @@ impl Dash {
         self.load = Load::Loading;
         self.refresh(tx);
         true
+    }
+
+    /// `by` weeks, keeping the weekday, never past today. False when the week doesn't change.
+    pub fn step_week(&mut self, by: i32, tx: &mut Tx) -> bool {
+        let today = day::today(&self.shared.tz);
+        let next = day::step(self.selected, 7 * by).min(today);
+        if week::monday(next) == week::monday(self.selected) {
+            return false;
+        }
+        self.selected = next;
+        self.reset_day();
+        self.week = WeekLoad::Loading;
+        self.refresh(tx);
+        true
+    }
+
+    /// Day and Week show the same `selected`; the load that no longer matches it is dropped.
+    pub fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
+        self.mode = mode;
+        self.reset_day();
+        let tz = &self.shared.tz;
+        if self
+            .loaded()
+            .is_some_and(|l| l.query != day::query(self.selected, tz))
+        {
+            self.load = Load::Loading;
+        }
+        if self
+            .week_loaded()
+            .is_some_and(|w| w.monday != week::monday(self.selected))
+        {
+            self.week = WeekLoad::Loading;
+        }
+        self.refresh(tx);
+    }
+
+    /// Week mode: opens `date` in Day mode.
+    pub fn open_day(&mut self, date: Date, tx: &mut Tx) {
+        self.selected = date;
+        self.set_mode(Mode::Day, tx);
     }
 
     pub fn drill_to(&mut self, drill: Drill, tx: &mut Tx) {
@@ -346,10 +558,12 @@ impl Dash {
             return self.back(tx);
         }
         let chord = |s: &str| Chord::parse(s).is_ok_and(|c| c.matches_tx(ev, tx));
-        if chord("mod+left") {
-            self.step_day(-1, tx);
-        } else if chord("mod+right") {
-            self.step_day(1, tx);
+        if chord("mod+left") || chord("mod+right") {
+            let by = if chord("mod+left") { -1 } else { 1 };
+            match self.mode {
+                Mode::Day => self.step_day(by, tx),
+                Mode::Week => self.step_week(by, tx),
+            };
         } else if chord("mod+comma") {
             crate::ui::settings::open(self, tx);
         } else if chord("mod+w") {
@@ -379,6 +593,42 @@ fn palette(shared: &Shared, detail: &DayDetail) -> Palette {
             });
         }
     })
+}
+
+/// Colours for the week's items, from one merged day: the same keys and seeds as the day's
+/// treemap, so an item keeps its colour unless the week has a different set to separate it from.
+fn week_palette(shared: &Shared, items: &[WeekItem]) -> Palette {
+    let items = items
+        .iter()
+        .map(|i| DayItem {
+            key: i.key.clone(),
+            name: i.name.clone(),
+            kind: i.kind,
+            app_key: i.app_key.clone(),
+            app_ids: i.app_ids.clone(),
+            total_ms: i.total_ms,
+            sessions: Vec::new(),
+        })
+        .collect();
+    palette(
+        shared,
+        &DayDetail {
+            start_ms: 0,
+            end_ms: 0,
+            wall_ms: 0,
+            device_ms: 0,
+            devices: vec![DeviceDay {
+                device: DeviceInfo {
+                    id: "week".into(),
+                    name: "Week".into(),
+                    platform: Platform::Macos,
+                    last_seen_ms: 0,
+                },
+                total_ms: 0,
+                items,
+            }],
+        },
+    )
 }
 
 /// Whether a tile with this id can still be drawn from `detail`.

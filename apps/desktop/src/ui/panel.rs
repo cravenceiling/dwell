@@ -1,12 +1,12 @@
 //! The menu bar's compact summary. Linux registers it for scene renders too.
 
 use crate::app::Shared;
-use crate::palette::{Palette, TileStyle};
+use crate::palette::Palette;
 use crate::platform;
 use crate::sync::{self, SyncView, Trigger};
 use crate::ui::{bg, font, kit, settings};
 use dwell_core::{AppUsage, DayDetail, SummaryQuery};
-use rune::{Color, Cx, El, ImageCache, Key, KeyEvent, Tx, col, el, row, text};
+use rune::{Cx, El, ImageCache, Key, KeyEvent, Tx, col, el, row, text};
 use std::sync::Arc;
 
 pub const SIZE: (f32, f32) = (264.0, 350.0);
@@ -132,35 +132,6 @@ impl Panel {
     }
 }
 
-fn monogram(name: &str, style: TileStyle) -> El {
-    let [top, bottom] = style.gradient.map(|rgb| {
-        let lch = rgb.lch();
-        rune::color::oklch(lch.l as f32, lch.c as f32, lch.h as f32)
-    });
-    let ink = if style.ink == crate::colors::Rgb::WHITE {
-        Color::WHITE
-    } else {
-        Color::BLACK
-    };
-    el().size(18.0, 18.0).center().child(
-        el().size(15.12, 15.12)
-            .radius(4.32)
-            .fill(bottom)
-            .linear_gradient(std::f32::consts::PI, [(0.0, top), (1.0, bottom)])
-            .center()
-            .child(
-                text(
-                    name.chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_else(|| "?".into()),
-                )
-                .font(rune::TextStyle::new(8.3, 650.0))
-                .color(ink),
-            ),
-    )
-}
-
 pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
     let dark = cx.system_dark();
     let k = kit(dark);
@@ -175,7 +146,7 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
             Some(icon) if icon.is_ready() && icon.error().is_none() => {
                 el().size(18.0, 18.0).pixels(icon.pixels())
             }
-            _ => monogram(&app.name, style),
+            _ => crate::ui::dash_view::letter_tile(&app.name, style, 18.0),
         };
         row()
             .key(format!("panel-app-{i}"))
@@ -320,6 +291,7 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
 mod tests {
     use super::*;
     use crate::{demo::Demo, icons};
+    use rune::Color;
     use rune::{Env, Runtime};
     use std::sync::{Mutex, OnceLock};
 

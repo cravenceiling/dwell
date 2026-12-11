@@ -1,14 +1,15 @@
 //! The dashboard view: header, day navigation, headline, sentence, breadcrumbs, banners, the
-//! treemap and the overlays (menu, About, onboarding, settings, the hover card).
+//! treemap and the overlays (menu, About, onboarding, settings, goals, the hover card).
 
 use crate::format::duration;
+use crate::palette::{Palette, TileStyle};
 use crate::platform::{self, Pref};
 use crate::sync::{self, Trigger};
 use crate::ui::cells::{self, MapLayout, Measure};
-use crate::ui::dash::{Dash, Drill, Loaded, Overlay};
+use crate::ui::dash::{Dash, Drill, Loaded, Mode, Overlay};
 use crate::ui::treemap::{self, color};
-use crate::ui::{bg, details, kit, settings, strip};
-use crate::{day, palette, stats};
+use crate::ui::{bg, details, goals, kit, settings, strip, week_view};
+use crate::{day, palette, stats, week};
 use rune::{
     Chord, Color, Cx, El, Icon, Shadow, TextStyle, Transition, col, el, icon, oklch, row, text,
 };
@@ -58,8 +59,44 @@ impl Page {
     }
 }
 
+/// An item's icon, `size` points square: the app's own icon once found, else its first letter
+/// on its colour.
+pub(crate) fn item_icon(key: &str, name: &str, palette: &Palette, size: f32, dark: bool) -> El {
+    match palette.icon(key) {
+        Some(pixels) => el().size(size, size).pixels(pixels),
+        None => letter_tile(name, palette.style(key, dark), size),
+    }
+}
+
+/// Inset like an app icon's artwork, so letters and icons line up in one column.
+pub(crate) fn letter_tile(name: &str, style: TileStyle, size: f32) -> El {
+    let [top, bottom] = style.gradient.map(color);
+    let ink = if style.ink == crate::colors::Rgb::WHITE {
+        Color::WHITE
+    } else {
+        Color::BLACK
+    };
+    let tile = size * 0.84;
+    el().size(size, size).center().child(
+        el().size(tile, tile)
+            .radius(size * 0.24)
+            .fill(bottom)
+            .linear_gradient(PI, [(0.0, top), (1.0, bottom)])
+            .center()
+            .child(
+                text(
+                    name.chars()
+                        .next()
+                        .map_or_else(|| "?".into(), |c| c.to_uppercase().to_string()),
+                )
+                .font(TextStyle::new(size * 0.46, 650.0))
+                .color(ink),
+            ),
+    )
+}
+
 /// The accent gradient (Xcode's jewel azure) for primary buttons.
-fn accent(e: El) -> El {
+pub(crate) fn accent(e: El) -> El {
     let (a, b) = (oklch(0.565, 0.189, 258.0), oklch(0.49, 0.189, 266.0));
     e.fill(b)
         .linear_gradient(PI, [(0.0, a), (1.0, b)])
@@ -90,7 +127,7 @@ static MORE: Icon = svg(
     "dwell-more",
     r#"<circle cx="3.5" cy="8" r="1.4" fill="currentColor"/><circle cx="8" cy="8" r="1.4" fill="currentColor"/><circle cx="12.5" cy="8" r="1.4" fill="currentColor"/>"#,
 );
-static HOURGLASS: Icon = svg(
+pub(crate) static HOURGLASS: Icon = svg(
     "dwell-hourglass",
     r#"<path d="M4 2h8M4 14h8M5 2c0 3 3 4 3 6s-3 3-3 6M11 2c0 3-3 4-3 6s3 3 3 6" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
@@ -106,7 +143,8 @@ pub fn view(s: &Dash, cx: &mut Cx<Dash>) -> El {
     let page = Page::of(dark);
     let [map_w, map_h] = cx.layout_size("map").unwrap_or([1224.0, 520.0]);
     let measure: Measure = &measure;
-    let layout = s.loaded().map_or_else(MapLayout::default, |l| {
+    let day_loaded = s.loaded().filter(|_| s.mode == Mode::Day);
+    let layout = day_loaded.map_or_else(MapLayout::default, |l| {
         cells::layout_in_timezone(
             &l.detail,
             &s.drill,
@@ -130,9 +168,15 @@ pub fn view(s: &Dash, cx: &mut Cx<Dash>) -> El {
     if let Some(e) = &s.error {
         base = base.child(banner(e, &page));
     }
-    base = match s.loaded() {
-        None => base.children(loading(&page)),
-        Some(l) => base.children(body(s, l, &layout, map_w, &page, dark)),
+    base = match s.mode {
+        Mode::Day => match s.loaded() {
+            None => base.children(loading(&page)),
+            Some(l) => base.children(body(s, l, &layout, map_w, &page, dark)),
+        },
+        Mode::Week => match s.week_loaded() {
+            None => base.children(week_view::loading(&page)),
+            Some(w) => base.children(week_view::body(s, w, &page, dark)),
+        },
     };
     let mut overlays = layer;
     if let Some(card) = treemap::popover(s, &layout, map_w, dark) {
@@ -142,12 +186,13 @@ pub fn view(s: &Dash, cx: &mut Cx<Dash>) -> El {
         Overlay::About => overlays.push(modal("about", about(&page), &page)),
         Overlay::Onboarding => overlays.push(modal("onboarding", onboarding(&page), &page)),
         Overlay::Settings => overlays.push(settings::view(s, k)),
+        Overlay::Goals => goals::view(s, &page, k, &mut overlays),
         Overlay::None | Overlay::Menu => {}
     }
     rune_kit::root(base, overlays)
 }
 
-fn icon_button(key: &str, glyph: &'static Icon, label: &str, page: &Page) -> El {
+pub(crate) fn icon_button(key: &str, glyph: &'static Icon, label: &str, page: &Page) -> El {
     el().key(key)
         .role("button")
         .label(label)
@@ -162,20 +207,46 @@ fn icon_button(key: &str, glyph: &'static Icon, label: &str, page: &Page) -> El 
 
 fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
     let today = day::today(&s.shared.tz);
-    let at_today = s.selected >= today;
-    let prev = icon_button("day-prev", &PREV, "Previous day", page)
-        .help(format!("Previous day ({})", chord_label("mod+left")))
-        .on_press_tx(|d: &mut Dash, tx| {
-            d.step_day(-1, tx);
-        });
-    let mut next = icon_button("day-next", &NEXT, "Next day", page)
-        .help(format!("Next day ({})", chord_label("mod+right")));
+    let weekly = s.mode == Mode::Week;
+    let (unit, title, at_today, back) = if weekly {
+        let (this, shown) = (week::monday(today), week::monday(s.selected));
+        let weeks = shown.until(this).map_or(0, |span| span.get_days() / 7);
+        ("week", week::header(shown), shown >= this, weeks)
+    } else {
+        let days = s.selected.until(today).map_or(0, |span| span.get_days());
+        (
+            "day",
+            day::header_date(s.selected),
+            s.selected >= today,
+            days,
+        )
+    };
+    let step = move |d: &mut Dash, by: i32, tx: &mut rune::Tx| {
+        if weekly {
+            d.step_week(by, tx);
+        } else {
+            d.step_day(by, tx);
+        }
+    };
+    let prev = icon_button(
+        &format!("{unit}-prev"),
+        &PREV,
+        &format!("Previous {unit}"),
+        page,
+    )
+    .help(format!("Previous {unit} ({})", chord_label("mod+left")))
+    .on_press_tx(move |d: &mut Dash, tx| step(d, -1, tx));
+    let mut next = icon_button(
+        &format!("{unit}-next"),
+        &NEXT,
+        &format!("Next {unit}"),
+        page,
+    )
+    .help(format!("Next {unit} ({})", chord_label("mod+right")));
     next = if at_today {
         next.disabled(true).opacity(0.3)
     } else {
-        next.on_press_tx(|d: &mut Dash, tx| {
-            d.step_day(1, tx);
-        })
+        next.on_press_tx(move |d: &mut Dash, tx| step(d, 1, tx))
     };
     let mut bar = row()
         .key("header")
@@ -183,9 +254,10 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
         .h(36.0)
         .center_y()
         .gap(2.0)
-        .child(prev)
+        .child(mode_switch(s.mode, page))
+        .child(prev.ml(12.0))
         .child(
-            text(day::header_date(s.selected))
+            text(title)
                 .key("date")
                 .font(TextStyle::new(15.0, 600.0))
                 .color(page.text)
@@ -193,12 +265,12 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
         )
         .child(next);
     if !at_today {
-        let back = s.selected.until(today).map_or(0, |span| span.get_days());
-        bar = bar.child(chip("today", "Today", page).ml(8.0).on_press_tx(
-            move |d: &mut Dash, tx| {
-                d.step_day(back, tx);
-            },
-        ));
+        let label = if weekly { "This week" } else { "Today" };
+        bar = bar.child(
+            chip(&format!("{unit}-today"), label, page)
+                .ml(8.0)
+                .on_press_tx(move |d: &mut Dash, tx| step(d, back, tx)),
+        );
     }
     bar = bar.child(el().grow(1.0));
     if s.shared.demo {
@@ -240,6 +312,7 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
                 sync::run(&d.shared, Trigger::Manual);
             }),
         )
+        .item(MenuItem::new("Goals…").on_select(goals::open))
         .item(
             MenuItem::new("Settings…")
                 .shortcut(chord_label("mod+comma"))
@@ -256,11 +329,47 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, layer: &mut Vec<El>) -> El {
     bar.child(menu)
 }
 
+/// "Day | Week": a radio group, the chosen segment raised in the accent.
+fn mode_switch(mode: Mode, page: &Page) -> El {
+    let segment = |key: &str, label: &str, this: Mode| {
+        let on = mode == this;
+        let seg = text(label.to_owned())
+            .key(key.to_owned())
+            .role("radio")
+            .label(label.to_owned())
+            .checked(on)
+            .focusable(true)
+            .focus_selected(on)
+            .font(TextStyle::new(12.5, 600.0))
+            .px(12.0)
+            .py(4.0)
+            .radius(7.0);
+        if on {
+            accent(seg).color(Color::WHITE)
+        } else {
+            seg.color(page.sub)
+                .hover(page.hover)
+                .on_press_tx(move |d: &mut Dash, tx| d.set_mode(this, tx))
+        }
+    };
+    row()
+        .key("mode")
+        .role("radiogroup")
+        .label("View")
+        .focus_group()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(9.0)
+        .fill(page.track)
+        .child(segment("mode-day", "Day", Mode::Day))
+        .child(segment("mode-week", "Week", Mode::Week))
+}
+
 fn chord_label(s: &str) -> String {
     Chord::parse(s).map(|c| c.label()).unwrap_or_default()
 }
 
-fn chip(key: &str, label: &str, page: &Page) -> El {
+pub(crate) fn chip(key: &str, label: &str, page: &Page) -> El {
     text(label)
         .key(key)
         .role("button")
@@ -305,7 +414,7 @@ fn banner(message: &str, page: &Page) -> El {
         )
 }
 
-fn button(key: &str, label: &str, primary: bool, page: &Page) -> El {
+pub(crate) fn button(key: &str, label: &str, primary: bool, page: &Page) -> El {
     let e = text(label)
         .key(key)
         .role("button")
@@ -477,7 +586,11 @@ fn body(s: &Dash, l: &Loaded, layout: &MapLayout, map_w: f32, page: &Page, dark:
         );
     }
     if empty {
-        out.push(empty_state(page));
+        out.push(empty_state(
+            "No screen time recorded",
+            "Nothing was recorded for this day.",
+            page,
+        ));
         return out;
     }
     out.push(
@@ -500,11 +613,11 @@ fn body(s: &Dash, l: &Loaded, layout: &MapLayout, map_w: f32, page: &Page, dark:
     out
 }
 
-fn empty_state(page: &Page) -> El {
+pub(crate) fn empty_state(title: &str, detail: &str, page: &Page) -> El {
     col()
         .key("empty")
         .role("group")
-        .label("No screen time recorded")
+        .label(title.to_owned())
         .w_full()
         .grow(1.0)
         .center()
@@ -517,13 +630,13 @@ fn empty_state(page: &Page) -> El {
                 .child(icon(&HOURGLASS, 30.0).color(page.sub)),
         )
         .child(
-            text("No screen time recorded")
+            text(title.to_owned())
                 .font(TextStyle::new(18.0, 650.0))
                 .color(page.text)
                 .mt(6.0),
         )
         .child(
-            text("Nothing was recorded for this day.")
+            text(detail.to_owned())
                 .font(TextStyle::new(13.5, 450.0))
                 .color(page.sub),
         )
@@ -556,7 +669,7 @@ fn loading(page: &Page) -> Vec<El> {
 }
 
 /// A dimmed scrim with a centred card; a click outside or Escape closes it.
-fn modal(key: &str, card: El, page: &Page) -> El {
+pub(crate) fn modal(key: &str, card: El, page: &Page) -> El {
     el().key(format!("{key}-scrim"))
         .w_full()
         .h_full()

@@ -17,6 +17,7 @@ mod stats;
 mod store;
 mod sync;
 mod ui;
+mod week;
 
 use app::{Launch, Opts};
 use std::process::ExitCode;

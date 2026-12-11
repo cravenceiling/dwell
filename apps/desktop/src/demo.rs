@@ -4,14 +4,19 @@ use crate::{
     layout::union_sessions,
 };
 use dwell_core::{
-    AppUsage, DayDetail, DayItem, DayQuery, DeviceDay, DeviceInfo, DeviceUsage, DomainUsage,
-    ItemKind, Platform, Session, Summary, SummaryQuery, SyncConfig,
+    AppUsage, DayDetail, DayItem, DayQuery, DeviceDay, DeviceInfo, DeviceUsage, DomainUsage, Goal,
+    GoalTarget, ItemKind, Platform, Session, Summary, SummaryQuery, SyncConfig,
 };
-use jiff::{Timestamp, civil::date, tz::TimeZone};
+use jiff::{
+    Timestamp,
+    civil::{Weekday, date},
+    tz::TimeZone,
+};
 use std::sync::Mutex;
 
 pub struct Demo {
     pub sync: Mutex<Option<SyncConfig>>,
+    pub goals: Mutex<Vec<Goal>>,
     tz: TimeZone,
 }
 const ITEMS: &[(&str, &str, ItemKind, &str, &[&str])] = &[
@@ -95,6 +100,39 @@ const BLOCKS: &[(&str, &str, i32, i32)] = &[
     ("demo-phone", "instagram", 1355, 1378),
     ("demo-phone", "messages", 1400, 1418),
 ];
+/// Saturdays and Sundays: little work, more phone and youtube.com.
+const WEEKEND: &[(&str, &str, i32, i32)] = &[
+    ("demo-phone", "messages", 540, 560),
+    ("demo-phone", "instagram", 570, 620),
+    ("demo-mac", "youtubecom", 640, 690),
+    ("demo-phone", "youtube", 700, 760),
+    ("demo-phone", "instagram", 800, 830),
+    ("demo-mac", "github", 860, 890),
+    ("demo-phone", "messages", 900, 915),
+    ("demo-mac", "xcode", 940, 1000),
+    ("demo-phone", "youtube", 1110, 1180),
+    ("demo-mac", "youtubecom", 1200, 1240),
+    ("demo-phone", "instagram", 1250, 1290),
+    ("demo-phone", "messages", 1300, 1320),
+];
+/// Mac and Linux, then phone: percent of each block's length kept, per day from Monday 19 October
+/// 2026. The 21st and 28th stay whole; the 21st is also squeezed in time as an earlier Wednesday.
+const WEEKS: [(i64, i64); 14] = [
+    (75, 60),
+    (85, 70),
+    (100, 100),
+    (80, 55),
+    (70, 50),
+    (70, 70),
+    (60, 45),
+    (85, 80),
+    (95, 85),
+    (100, 100),
+    (90, 75),
+    (75, 60),
+    (80, 100),
+    (70, 60),
+];
 impl Demo {
     pub fn new() -> Self {
         Self::with_timezone(TimeZone::system())
@@ -102,6 +140,25 @@ impl Demo {
     pub fn with_timezone(tz: TimeZone) -> Self {
         Self {
             sync: Mutex::new(None),
+            goals: Mutex::new(vec![
+                Goal {
+                    target: GoalTarget::Total,
+                    daily_limit_ms: 9 * 3_600_000,
+                },
+                Goal {
+                    target: GoalTarget::App {
+                        app_key: "instagram".into(),
+                        name: "Instagram".into(),
+                    },
+                    daily_limit_ms: 3_600_000,
+                },
+                Goal {
+                    target: GoalTarget::Site {
+                        domain: "youtube.com".into(),
+                    },
+                    daily_limit_ms: 30 * 60_000,
+                },
+            ]),
             tz,
         }
     }
@@ -113,7 +170,15 @@ impl Demo {
         let midnight = day::query(selected, &self.tz).start_ms;
         let fixed = date(2026, 10, 28);
         let history = (1..=4).any(|week| selected == day::step(fixed, -7 * week));
-        let populated = selected == fixed || history;
+        let offset = (selected - date(2026, 10, 19)).get_days();
+        let week = usize::try_from(offset).ok().and_then(|n| WEEKS.get(n));
+        let populated = week.is_some() || history;
+        let (mac_pct, phone_pct) = week.copied().unwrap_or((100, 100));
+        let blocks = if matches!(selected.weekday(), Weekday::Saturday | Weekday::Sunday) {
+            WEEKEND
+        } else {
+            BLOCKS
+        };
         let mut devices = Vec::new();
         for (id, name, platform) in [
             ("demo-mac", "MacBook Pro", Platform::Macos),
@@ -121,10 +186,15 @@ impl Demo {
             ("demo-linux", "ThinkPad", Platform::Linux),
         ] {
             let mut items = Vec::new();
+            let pct = if id == "demo-phone" {
+                phone_pct
+            } else {
+                mac_pct
+            };
             if populated {
                 for &(key, name, kind, app_key, app_ids) in ITEMS {
                     let mut sessions = Vec::new();
-                    for &(_, _, from, to) in BLOCKS.iter().filter(|b| b.0 == id && b.1 == key) {
+                    for &(_, _, from, to) in blocks.iter().filter(|b| b.0 == id && b.1 == key) {
                         let instant = |minute: i32| {
                             let ms = selected
                                 .at((minute / 60) as i8, (minute % 60) as i8, 0, 0)
@@ -139,7 +209,8 @@ impl Demo {
                             }
                         };
                         let start_ms = instant(from).max(q.start_ms);
-                        let end_ms = instant(to).min(q.end_ms);
+                        let end_ms = (instant(from) + (instant(to) - instant(from)) * pct / 100)
+                            .min(q.end_ms);
                         if end_ms > start_ms {
                             sessions.push(Session { start_ms, end_ms });
                         }
@@ -290,9 +361,10 @@ pub fn color_seed(item: &DayItem) -> Lch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::civil::Date;
 
     #[test]
-    fn literal_macos_timestamp_and_only_five_populated_dates() {
+    fn literal_macos_timestamp_and_populated_dates() {
         let tz = TimeZone::UTC;
         let demo = Demo::with_timezone(tz.clone());
         let selected = Timestamp::from_millisecond(1_793_145_600_000)
@@ -310,14 +382,41 @@ mod tests {
             [32_460_000, 14_040_000, 4_800_000]
         );
         assert_eq!(detail.devices[0].items[0].total_ms, 21_900_000);
-        for offset in -35..=1 {
+        for offset in -35..=5 {
             let detail = demo.day(day::query(day::step(selected, offset), &tz));
             assert_eq!(
                 detail.wall_ms > 0,
-                [0, -7, -14, -21, -28].contains(&offset),
+                [-7, -14, -21, -28].contains(&offset) || (-9..=4).contains(&offset),
                 "offset {offset}"
             );
         }
+    }
+
+    #[test]
+    fn two_full_weeks_have_fixed_wall_totals() {
+        let tz = TimeZone::get("America/New_York").unwrap();
+        let demo = Demo::with_timezone(tz.clone());
+        let wall = |from: Date| -> Vec<i64> {
+            (0..7)
+                .map(|n| demo.day(day::query(day::step(from, n), &tz)).wall_ms)
+                .collect()
+        };
+        let last = wall(date(2026, 10, 19));
+        let this = wall(date(2026, 10, 26));
+        assert_eq!(
+            last,
+            [
+                35_529_000, 40_449_000, 46_980_000, 36_675_000, 32_412_000, 20_370_000, 14_715_000
+            ]
+        );
+        assert_eq!(
+            this,
+            [
+                41_763_000, 46_026_000, 49_800_000, 42_909_000, 35_529_000, 26_940_000, 18_540_000
+            ]
+        );
+        assert_eq!(last.iter().sum::<i64>(), 227_130_000);
+        assert_eq!(this.iter().sum::<i64>(), 261_507_000);
     }
 
     #[test]
@@ -379,7 +478,7 @@ mod tests {
                 .count(),
             23
         );
-        assert_eq!(demo.day(day::query(day::step(date, 1), &tz)).wall_ms, 0);
+        assert_eq!(demo.day(day::query(day::step(date, 5), &tz)).wall_ms, 0);
         let history: Vec<_> = day::usual_queries(
             date,
             day::step(date, 1).to_zoned(tz.clone()).unwrap().timestamp(),

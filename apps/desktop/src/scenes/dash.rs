@@ -2,8 +2,8 @@
 //! event loop to deliver a background load.
 
 use crate::palette::Palette;
-use crate::ui::dash::{Dash, Drill, Load, Loaded, Overlay};
-use dwell_core::{DayItem, ItemKind, Session};
+use crate::ui::dash::{Dash, Drill, Load, Loaded, Mode, Overlay, WeekLoad};
+use dwell_core::{DayItem, Goal, GoalTarget, ItemKind, Session};
 use jiff::civil::date;
 use std::sync::Arc;
 
@@ -72,7 +72,7 @@ pub fn sessions(s: &mut Dash) {
     };
 }
 pub fn empty(s: &mut Dash) {
-    s.selected = date(2026, 10, 27);
+    s.selected = date(2026, 10, 12);
     s.load_now();
 }
 pub fn loading(s: &mut Dash) {
@@ -104,4 +104,61 @@ pub fn about(s: &mut Dash) {
 pub fn onboarding(s: &mut Dash) {
     demo_day(s);
     s.overlay = Overlay::Onboarding;
+}
+
+fn goals_open(s: &mut Dash, goals: Vec<Goal>) {
+    s.shared.store.set_goals(goals).unwrap();
+    demo_day(s);
+    s.overlay = Overlay::Goals;
+}
+pub fn goals(s: &mut Dash) {
+    let goal = |target, daily_limit_ms| Goal {
+        target,
+        daily_limit_ms,
+    };
+    goals_open(
+        s,
+        vec![
+            goal(GoalTarget::Total, 9 * 3_600_000),
+            goal(
+                GoalTarget::App {
+                    app_key: "instagram".into(),
+                    name: "Instagram".into(),
+                },
+                3_600_000,
+            ),
+            goal(
+                GoalTarget::Site {
+                    domain: "youtube.com".into(),
+                },
+                30 * 60_000,
+            ),
+        ],
+    );
+}
+pub fn goals_empty(s: &mut Dash) {
+    goals_open(s, Vec::new());
+}
+
+/// The week of 26 October, loaded in place.
+fn demo_week(s: &mut Dash) {
+    s.mode = Mode::Week;
+    demo_day(s);
+}
+pub fn week(s: &mut Dash) {
+    demo_week(s);
+}
+pub fn week_no_goals(s: &mut Dash) {
+    s.shared.store.set_goals(Vec::new()).unwrap();
+    demo_week(s);
+}
+pub fn week_empty(s: &mut Dash) {
+    s.mode = Mode::Week;
+    s.selected = date(2026, 9, 21);
+    s.load_now();
+}
+pub fn week_loading(s: &mut Dash) {
+    s.mode = Mode::Week;
+    s.selected = date(2026, 10, 28);
+    s.week = WeekLoad::Loading;
 }

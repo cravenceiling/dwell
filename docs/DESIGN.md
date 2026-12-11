@@ -83,6 +83,14 @@ Consecutive spans of the same item on one device merge into a session when their
 
 The desktop day view passes local calendar midnight boundaries, including 23-hour and 25-hour days. Its weekday comparison averages the previous four matching weekdays with data and appears only with at least two samples. Today compares history only up to the current local time of day. The menu bar uses the same union total for today's headline. `summary()` keeps its existing per-screen counting rule.
 
+## Week and goals
+
+The desktop Week view reads seven `day()` results, Monday to Sunday at local midnights, and the seven days before them. For the current week the comparison week stops at the same point: whole days before today's weekday, today's weekday up to the current local time, and nothing after. The headline is the sum of each day's `wall_ms`. The daily average divides it by the days so far that recorded time. Apps and sites merge `DayItem`s by key across devices and days, and each bar stacks the eight listed items in their treemap colours.
+
+A goal is a daily limit on total screen time (`wall_ms`), one canonical app, or one domain. `goals()` and `set_goals()` keep them as JSON in the local `meta` table. They never sync, and a value this build can't parse reads as no goals. A day meets a goal when its time is at or under the limit. A past day with no screen time on any device is not judged, so days before tracking started don't count as met. Today is judged only once it goes over.
+
+The Week lists and the goals editor show each app's own icon, found on the computer by the same worker that samples its colour. Sites, phone apps and apps not installed get their first letter on their colour. Favicons are not fetched, because every lookup would send a visited domain to a server. Demo data shows letters only, so screenshots don't depend on the apps installed.
+
 ## Sync
 
 - One random 32-byte **sync secret** per account, shown to the user as a sync code. Joining a device means pasting the code.
