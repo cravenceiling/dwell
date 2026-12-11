@@ -3,7 +3,11 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#FFFFFF" android:pathData="M36,62a4,4 0,0 1,8 0v10a4,4 0,0 1,-8 0z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M50,44a4,4 0,0 1,8 0v28a4,4 0,0 1,-8 0z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M64,54a4,4 0,0 1,8 0v18a4,4 0,0 1,-8 0z" />
+    <!-- Map the 1024-unit artwork to the centered 66dp adaptive-icon safe zone. -->
+    <group android:scaleX="0.064453125" android:scaleY="0.064453125"
+        android:translateX="21" android:translateY="21">
+        <path android:fillColor="#ff5b14" android:fillType="evenOdd"
+            android:pathData="M512 192H640V832H192V384H512ZM320 512V704H512V512Z" />
+        <path android:fillColor="#19e3ff" android:pathData="M704 704H832V832H704Z" />
+    </group>
 </vector>

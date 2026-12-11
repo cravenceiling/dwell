@@ -224,6 +224,8 @@ Verification must pass. A release signed with the configured identity must not r
 
 ## Checks and screenshots
 
+The app icon is an orange grid-built "d" with a cyan full stop on near-black. On macOS, run `scripts/make-icons.sh` from the repository root to regenerate the macOS, Linux and extension assets from `apps/desktop/icon/dwell.svg`; install the renderer with `brew install librsvg`. The script does not touch Android: `ic_launcher_foreground.xml` and `ic_launcher_monochrome.xml` repeat the master's paths inside the adaptive icon's 66dp safe zone, so update them by hand when the master changes.
+
 From the repository root:
 
 ```sh

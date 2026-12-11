@@ -26,6 +26,7 @@ trap 'rm -rf "$stage"' EXIT
 staged="$stage/Dwell.app"
 mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources"
 cp "$here/Info.plist" "$staged/Contents/Info.plist"
+cp "$here/AppIcon.icns" "$staged/Contents/Resources/AppIcon.icns"
 [ -z "$bundle_id" ] || /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$staged/Contents/Info.plist"
 cp "$cargo_target/$target/release/dwell" "$staged/Contents/MacOS/Dwell"
 

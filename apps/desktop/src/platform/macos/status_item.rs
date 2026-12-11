@@ -1,11 +1,11 @@
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, NSObject},
     sel,
 };
 use objc2_app_kit::{NSImage, NSScreen, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSData, NSSize, NSString};
 use rune::{DisplayTarget, OverlayPlacement};
 use std::{
     cell::RefCell,
@@ -44,11 +44,12 @@ pub fn install(on_click: Box<dyn Fn([f64; 4])>) {
     let target = Target::alloc(mtm).set_ivars(Ivars { on_click });
     let target: Retained<Target> = unsafe { msg_send![super(target), init] };
     if let Some(button) = item.button(mtm) {
-        if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str("hourglass"),
-            Some(&NSString::from_str("Dwell")),
-        ) {
+        let data = NSData::with_bytes(include_bytes!("../../../macos/MenuBarIcon.png"));
+        if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+            // The PNG is 30 px, drawn at 15 pt so it stays sharp on Retina.
+            image.setSize(NSSize::new(15.0, 15.0));
             image.setTemplate(true);
+            image.setAccessibilityDescription(Some(&NSString::from_str("Dwell")));
             button.setImage(Some(&image));
         }
         unsafe {

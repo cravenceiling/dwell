@@ -58,7 +58,7 @@ impl Page {
     }
 }
 
-/// The accent gradient (Xcode's jewel azure) for primary buttons and the app glyph.
+/// The accent gradient (Xcode's jewel azure) for primary buttons.
 fn accent(e: El) -> El {
     let (a, b) = (oklch(0.565, 0.189, 258.0), oklch(0.49, 0.189, 266.0));
     e.fill(b)
@@ -579,8 +579,16 @@ fn modal(key: &str, card: El, page: &Page) -> El {
 }
 
 fn glyph() -> El {
-    accent(el().size(56.0, 56.0).radius(14.0).center())
-        .child(icon(&HOURGLASS, 28.0).color(Color::WHITE))
+    static IMAGE: std::sync::LazyLock<rune::Image> = std::sync::LazyLock::new(|| {
+        let image = rune::ImageCache::new(std::sync::Arc::new(|| {})).svg(
+            include_bytes!("../../icon/dwell.svg").as_slice(),
+            56.0,
+            2.0,
+        );
+        image.wait().expect("embedded app icon");
+        image
+    });
+    el().size(56.0, 56.0).radius(14.0).pixels(IMAGE.pixels())
 }
 
 fn about(page: &Page) -> El {
