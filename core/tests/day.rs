@@ -86,7 +86,7 @@ fn intervening_item_prevents_merging() {
 }
 
 #[test]
-fn site_split_and_cross_browser_merge() {
+fn browsers_include_sites_and_keep_children_per_browser() {
     let d = read(
         &[
             ("a", 0, 10_000, "com.google.Chrome", Some("example.org")),
@@ -104,24 +104,76 @@ fn site_split_and_cross_browser_merge() {
     );
     let items = &d.devices[0].items;
     assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i.kind == ItemKind::App));
     assert_eq!(
-        (&*items[0].key, items[0].kind, items[0].total_ms),
-        ("site:example.org", ItemKind::Site, 20_000)
+        (&*items[0].key, &*items[0].name, items[0].total_ms),
+        ("app:chrome", "Chrome", 15_000)
+    );
+    assert_eq!(items[0].app_ids, ["com.google.Chrome"]);
+    assert_eq!(items[0].sessions.len(), 2, "Firefox interrupts Chrome");
+    assert_eq!(
+        items[0]
+            .children
+            .iter()
+            .map(|i| (&*i.key, &*i.name, i.total_ms))
+            .collect::<Vec<_>>(),
+        [
+            ("site:example.org", "example.org", 10_000),
+            ("site:", "Other", 5_000),
+        ]
+    );
+    assert_eq!((&*items[1].key, items[1].total_ms), ("app:firefox", 10_000));
+    assert_eq!(items[1].children.len(), 1);
+    assert_eq!(items[1].children[0].total_ms, 10_000);
+    assert_eq!(items[1].children[0].app_ids, ["org.mozilla.firefox"]);
+    assert!(
+        items
+            .iter()
+            .flat_map(|i| &i.children)
+            .all(|i| i.children.is_empty())
     );
     assert_eq!(
-        items[0].app_ids,
-        ["com.google.Chrome", "org.mozilla.firefox"]
+        (d.wall_ms, d.device_ms, d.devices[0].total_ms),
+        (25_000, 25_000, 25_000)
+    );
+}
+
+#[test]
+fn browser_sessions_bridge_gaps_only_within_a_site_and_children_rank_with_other() {
+    let d = read(
+        &[
+            ("a", 0, 10_000, "net.imput.helium", Some("a.example")),
+            ("a", 70_000, 90_000, "net.imput.helium", Some("b.example")),
+            ("a", 90_000, 120_000, "net.imput.helium", None),
+            ("a", 120_000, 125_000, "net.imput.helium", Some("")),
+            ("a", 186_000, 190_000, "net.imput.helium", Some("a.example")),
+        ],
+        0,
+        200_000,
+    );
+    let browser = &d.devices[0].items[0];
+    assert_eq!(browser.total_ms, 69_000);
+    assert_eq!(
+        browser
+            .sessions
+            .iter()
+            .map(|s| (s.start_ms, s.end_ms))
+            .collect::<Vec<_>>(),
+        [(0, 10_000), (70_000, 125_000), (186_000, 190_000)]
     );
     assert_eq!(
-        (
-            &*items[1].key,
-            &*items[1].name,
-            &*items[1].app_key,
-            items[1].total_ms
-        ),
-        ("app:chrome", "Chrome", "chrome", 5_000)
+        browser
+            .children
+            .iter()
+            .map(|i| (&*i.name, i.total_ms, i.sessions.len()))
+            .collect::<Vec<_>>(),
+        [
+            ("Other", 35_000, 1),
+            ("b.example", 20_000, 1),
+            ("a.example", 14_000, 2),
+        ]
     );
-    assert_eq!(d.wall_ms, 25_000);
+    assert_eq!((d.wall_ms, d.device_ms), (69_000, 69_000));
 }
 
 #[test]

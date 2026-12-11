@@ -88,7 +88,9 @@ pub fn layout_in_timezone(
     let bounds = Rect::new(0., 0., f64::from(size[0]), f64::from(size[1]));
     let device_id = match drill {
         Drill::Day => None,
-        Drill::Device(device) | Drill::Item { device, .. } => Some(device),
+        Drill::Device(device) | Drill::Item { device, .. } | Drill::Site { device, .. } => {
+            Some(device)
+        }
     };
     let device = detail
         .devices
@@ -96,9 +98,13 @@ pub fn layout_in_timezone(
         .find(|d| Some(&d.device.id) == device_id);
     let tiles: Vec<_> = if let Some(device) = device {
         let bounds = bounds.inset(-4.);
-        if let Drill::Item { key, .. } = drill
-            && let Some(item) = device.items.iter().find(|i| i.key == *key)
-        {
+        let path = match drill {
+            Drill::Item { key, .. } => Some(key.clone()),
+            Drill::Site { browser, key, .. } => Some(format!("{browser}/{key}")),
+            _ => None,
+        };
+        let item = path.as_deref().and_then(|path| day::item(device, path));
+        if let Some(item) = item.filter(|i| i.children.is_empty()) {
             let mut sessions = item.sessions.clone();
             sessions.sort_by_key(|s| s.start_ms);
             let rects = layout::slice(
@@ -115,7 +121,11 @@ pub fn layout_in_timezone(
                 .map(|(index, (session, rect))| {
                     (
                         MapItem {
-                            id: format!("{}/{}/{index}", device.device.id, item.key),
+                            id: format!(
+                                "{}/{}/{index}",
+                                device.device.id,
+                                path.as_deref().unwrap()
+                            ),
                             device_id: device.device.id.clone(),
                             item: item.clone(),
                             hidden: Vec::new(),
@@ -127,7 +137,20 @@ pub fn layout_in_timezone(
                 })
                 .collect()
         } else {
-            let items = layout::map_items(device, detail.wall_ms);
+            let items = if let Some(item) = item {
+                let browser = dwell_core::DeviceDay {
+                    device: device.device.clone(),
+                    total_ms: item.total_ms,
+                    items: item.children.clone(),
+                };
+                let mut items = layout::map_items(&browser, item.total_ms, "More sites");
+                for child in &mut items {
+                    child.id = format!("{}/{}/{}", device.device.id, item.key, child.item.key);
+                }
+                items
+            } else {
+                layout::map_items(device, detail.wall_ms, "Other")
+            };
             let rects = layout::squarify(
                 &items
                     .iter()
@@ -206,10 +229,11 @@ pub fn layout_in_timezone(
                 label = Label::NameOnly;
             }
         }
+        let path = item.id.split_once('/').unwrap().1;
         let kind = if let Some(index) = index {
             CellKind::Session {
                 device: item.device_id.clone(),
-                key: item.item.key.clone(),
+                key: path.rsplit_once('/').unwrap().0.to_owned(),
                 index,
             }
         } else if !item.hidden.is_empty() {
@@ -224,7 +248,7 @@ pub fn layout_in_timezone(
         } else {
             CellKind::Item {
                 device: item.device_id.clone(),
-                key: item.item.key.clone(),
+                key: path.to_owned(),
             }
         };
         let style = index.map_or_else(
@@ -324,6 +348,7 @@ mod tests {
                         start_ms: 0,
                         end_ms: 1000,
                     }],
+                    children: Vec::new(),
                 }],
             }],
         }
@@ -518,11 +543,11 @@ mod tests {
             [
                 "hdr-demo-mac",
                 "tile-demo-mac/app:com.apple.dt.Xcode",
-                "tile-demo-mac/site:github.com"
+                "tile-demo-mac/app:chrome"
             ]
         );
         assert_eq!(
-            &order[7..10],
+            &order[6..9],
             [
                 "hdr-demo-phone",
                 "tile-demo-phone/app:instagram",
@@ -530,11 +555,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            &order[12..],
+            &order[11..],
             [
                 "hdr-demo-linux",
                 "tile-demo-linux/app:vscode",
-                "tile-demo-linux/site:news.ycombinator.com"
+                "tile-demo-linux/app:chrome"
             ]
         );
         assert_eq!(order.len(), map.headers.len() + map.cells.len());

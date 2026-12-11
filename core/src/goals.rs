@@ -6,7 +6,7 @@ use crate::{DwellError, Millis};
 pub enum GoalTarget {
     /// Screen time across all devices, overlapping time counted once (`DayDetail::wall_ms`).
     Total,
-    /// One canonical app (`DayItem::app_key`) on every device. A browser's sites don't count.
+    /// One canonical app (`DayItem::app_key`) on every device. Includes a browser's sites.
     /// Sums device time, including overlaps, to match the app totals shown in reports.
     App { app_key: String, name: String },
     /// One domain across every browser and device.

@@ -24,23 +24,45 @@ pub fn strip(
     dark: bool,
 ) -> El {
     let detail = &loaded.detail;
-    let mut sessions: Vec<(&str, &str, &Session)> = detail
+    let mut sessions: Vec<(&str, &str, &str, &Session)> = detail
         .devices
         .iter()
         .flat_map(|d| {
             d.items.iter().flat_map(move |i| {
-                i.sessions
-                    .iter()
-                    .map(move |s| (d.device.id.as_str(), i.key.as_str(), s))
+                let nested = match drill {
+                    Drill::Item { device, key }
+                    | Drill::Site {
+                        device,
+                        browser: key,
+                        ..
+                    } => device == &d.device.id && key == &i.key && !i.children.is_empty(),
+                    _ => false,
+                };
+                let items = if nested {
+                    i.children.as_slice()
+                } else {
+                    std::slice::from_ref(i)
+                };
+                items.iter().flat_map(move |child| {
+                    child
+                        .sessions
+                        .iter()
+                        .map(move |s| (d.device.id.as_str(), i.key.as_str(), child.key.as_str(), s))
+                })
             })
         })
         .collect();
-    sessions.sort_by_key(|(_, _, s)| s.start_ms);
-    let bars = sessions.into_iter().map(|(device, key, s)| {
+    sessions.sort_by_key(|(_, _, _, s)| s.start_ms);
+    let bars = sessions.into_iter().map(|(device, app, key, s)| {
         let in_scope = match drill {
             Drill::Day => true,
             Drill::Device(d) => d == device,
-            Drill::Item { device: d, key: k } => d == device && k == key,
+            Drill::Item { device: d, key: k } => d == device && k == app,
+            Drill::Site {
+                device: d,
+                browser,
+                key: k,
+            } => d == device && browser == app && k == key,
         };
         let bright =
             in_scope && hot.is_none_or(|c| device_of(c) == device && c.sessions.contains(s));

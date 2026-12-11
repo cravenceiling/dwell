@@ -1,9 +1,20 @@
 //! Calendar rules in an explicit time zone, including short and long DST days.
 
-use dwell_core::{DayDetail, DayQuery};
+use dwell_core::{DayDetail, DayItem, DayQuery, DeviceDay};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
+
+pub fn item<'a>(device: &'a DeviceDay, path: &str) -> Option<&'a DayItem> {
+    let (app, child) = path
+        .split_once('/')
+        .map_or((path, None), |(a, c)| (a, Some(c)));
+    let item = device.items.iter().find(|i| i.key == app)?;
+    match child {
+        Some(key) => item.children.iter().find(|i| i.key == key),
+        None => Some(item),
+    }
+}
 
 pub fn today(tz: &TimeZone) -> Date {
     Timestamp::now().to_zoned(tz.clone()).date()

@@ -45,6 +45,7 @@ pub fn other_popover(s: &mut Dash) {
             app_ids: vec![],
             total_ms: end_ms - start_ms,
             sessions: vec![Session { start_ms, end_ms }],
+            children: Vec::new(),
         });
         mac.total_ms += end_ms - start_ms;
         detail.device_ms += end_ms - start_ms;
@@ -63,6 +64,21 @@ pub fn other_popover(s: &mut Dash) {
 pub fn device(s: &mut Dash) {
     demo_day(s);
     s.drill = Drill::Device(MAC.into());
+}
+pub fn browser(s: &mut Dash) {
+    demo_day(s);
+    s.drill = Drill::Item {
+        device: MAC.into(),
+        key: "app:chrome".into(),
+    };
+}
+pub fn site(s: &mut Dash) {
+    demo_day(s);
+    s.drill = Drill::Site {
+        device: MAC.into(),
+        browser: "app:chrome".into(),
+        key: "site:youtube.com".into(),
+    };
 }
 pub fn sessions(s: &mut Dash) {
     demo_day(s);

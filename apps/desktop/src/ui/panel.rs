@@ -315,7 +315,7 @@ mod tests {
                 .iter()
                 .map(|app| app.app_name.as_str())
                 .collect::<Vec<_>>(),
-            ["Xcode", "Instagram", "YouTube"]
+            ["Xcode", "Chrome", "Instagram"]
         );
     }
 

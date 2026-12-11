@@ -54,7 +54,9 @@ pub fn look(cell: &Cell, dimmed: bool) -> Look {
 /// The palette key a cell is painted with.
 pub fn palette_key(cell: &Cell) -> &str {
     match &cell.kind {
-        CellKind::Item { key, .. } | CellKind::Session { key, .. } => key,
+        CellKind::Item { key, .. } | CellKind::Session { key, .. } => {
+            key.rsplit('/').next().unwrap()
+        }
         CellKind::Other { .. } => "other",
     }
 }
@@ -115,16 +117,27 @@ fn activate(d: &mut Dash, key: &str, tx: &mut Tx) {
         } else {
             d.popover_open(id.to_owned(), tx);
         }
-    } else if !matches!(d.drill, Drill::Item { .. })
-        && let Some((device, key)) = id.split_once('/')
-    {
-        d.drill_to(
-            Drill::Item {
-                device: device.to_owned(),
-                key: key.to_owned(),
+    } else if let Some((device, key)) = id.split_once('/') {
+        let exists = d
+            .loaded()
+            .and_then(|l| l.detail.devices.iter().find(|v| v.device.id == device))
+            .and_then(|v| day::item(v, key))
+            .is_some();
+        if !exists {
+            return;
+        }
+        let drill = match key.split_once('/') {
+            Some((browser, key)) => Drill::Site {
+                device: device.into(),
+                browser: browser.into(),
+                key: key.into(),
             },
-            tx,
-        );
+            None => Drill::Item {
+                device: device.into(),
+                key: key.into(),
+            },
+        };
+        d.drill_to(drill, tx);
     }
 }
 
@@ -133,6 +146,11 @@ fn page_key(drill: &Drill) -> String {
         Drill::Day => "page-day".into(),
         Drill::Device(d) => format!("page-dev-{d}"),
         Drill::Item { device, key } => format!("page-item-{device}/{key}"),
+        Drill::Site {
+            device,
+            browser,
+            key,
+        } => format!("page-site-{device}/{browser}/{key}"),
     }
 }
 
@@ -159,9 +177,17 @@ fn tile(s: &Dash, cell: &Cell, selected: bool, dark: bool) -> El {
             format!("Other, {}", day::accessible_duration(cell.total_ms)),
             "Shows hidden items",
         ),
-        CellKind::Item { .. } => (
+        CellKind::Item { device, key } => (
             format!("{}, {}", cell.name, day::accessible_duration(cell.total_ms)),
-            "Opens sessions",
+            if s.loaded()
+                .and_then(|l| l.detail.devices.iter().find(|d| d.device.id == *device))
+                .and_then(|d| day::item(d, key))
+                .is_some_and(|i| !i.children.is_empty())
+            {
+                "Opens websites"
+            } else {
+                "Opens sessions"
+            },
         ),
     };
     let other = matches!(cell.kind, CellKind::Other { .. });
@@ -360,7 +386,7 @@ pub fn popover(s: &Dash, layout: &MapLayout, map_w: f32, dark: bool) -> Option<E
     // A session tile's own name is its clock span; the card is titled by its item.
     let name = match &cell.kind {
         CellKind::Session { key, .. } => device
-            .and_then(|d| d.items.iter().find(|i| &i.key == key))
+            .and_then(|d| day::item(d, key))
             .map_or(cell.name.as_str(), |i| i.name.as_str()),
         _ => cell.name.as_str(),
     };

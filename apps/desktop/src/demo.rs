@@ -236,9 +236,74 @@ impl Demo {
                             app_ids: app_ids.iter().map(|s| s.to_string()).collect(),
                             total_ms: sessions.iter().map(|s| s.end_ms - s.start_ms).sum(),
                             sessions,
+                            children: Vec::new(),
                         });
                     }
                 }
+            }
+            let mut children: Vec<_> = items
+                .iter()
+                .filter(|i| i.kind == ItemKind::Site)
+                .cloned()
+                .collect();
+            items.retain(|i| i.kind == ItemKind::App);
+            let browser = items
+                .iter()
+                .position(|i| i.app_key == "chrome")
+                .map(|i| items.remove(i));
+            if !children.is_empty() || browser.is_some() {
+                if id == "demo-mac"
+                    && let Some(github) = children.iter_mut().find(|i| i.key == "site:github.com")
+                {
+                    let first = &mut github.sessions[0];
+                    let end_ms = first.end_ms;
+                    let start_ms = (end_ms - 300_000).max(first.start_ms);
+                    first.end_ms = start_ms;
+                    github.sessions.retain(|s| s.end_ms > s.start_ms);
+                    github.total_ms -= end_ms - start_ms;
+                    children.push(DayItem {
+                        key: "site:".into(),
+                        name: "Other".into(),
+                        kind: ItemKind::Site,
+                        app_key: String::new(),
+                        app_ids: vec!["com.google.Chrome".into()],
+                        total_ms: end_ms - start_ms,
+                        sessions: vec![Session { start_ms, end_ms }],
+                        children: Vec::new(),
+                    });
+                }
+                if let Some(mut other) = browser {
+                    other.key = "site:".into();
+                    other.name = "Other".into();
+                    other.kind = ItemKind::Site;
+                    other.app_key.clear();
+                    children.push(other);
+                }
+                children.retain(|i| i.total_ms > 0);
+                children.sort_by(|a, b| b.total_ms.cmp(&a.total_ms).then(a.key.cmp(&b.key)));
+                let mut spans: Vec<_> = children.iter().flat_map(|i| i.sessions.clone()).collect();
+                spans.sort_by_key(|s| s.start_ms);
+                let mut sessions: Vec<Session> = Vec::new();
+                for span in spans {
+                    if let Some(last) = sessions
+                        .last_mut()
+                        .filter(|last| span.start_ms - last.end_ms <= 60_000)
+                    {
+                        last.end_ms = last.end_ms.max(span.end_ms);
+                    } else {
+                        sessions.push(span);
+                    }
+                }
+                items.push(DayItem {
+                    key: "app:chrome".into(),
+                    name: "Chrome".into(),
+                    kind: ItemKind::App,
+                    app_key: "chrome".into(),
+                    app_ids: vec!["com.google.Chrome".into()],
+                    total_ms: sessions.iter().map(|s| s.end_ms - s.start_ms).sum(),
+                    sessions,
+                    children,
+                });
             }
             items.sort_by(|a, b| b.total_ms.cmp(&a.total_ms).then(a.key.cmp(&b.key)));
             if !items.is_empty() {
@@ -286,30 +351,52 @@ impl Demo {
             .filter(|d| q.device_id.as_ref().is_none_or(|id| *id == d.device.id))
             .collect();
         let mut apps: Vec<AppUsage> = Vec::new();
-        let mut sites = Vec::new();
+        let mut sites: Vec<DomainUsage> = Vec::new();
         for item in devices.iter().flat_map(|d| &d.items) {
-            if item.kind == ItemKind::Site {
-                sites.push(DomainUsage {
-                    domain: item.name.clone(),
-                    total_ms: item.total_ms,
+            let index = apps
+                .iter()
+                .position(|a| a.app_key == item.app_key)
+                .unwrap_or_else(|| {
+                    apps.push(AppUsage {
+                        app_key: item.app_key.clone(),
+                        app_name: item.name.clone(),
+                        is_browser: item.app_key == "chrome",
+                        total_ms: 0,
+                        domains: Vec::new(),
+                        app_ids: Vec::new(),
+                    });
+                    apps.len() - 1
                 });
-            } else if let Some(app) = apps.iter_mut().find(|a| a.app_key == item.app_key) {
-                app.total_ms += item.total_ms;
-                for id in &item.app_ids {
-                    if !app.app_ids.contains(id) {
-                        app.app_ids.push(id.clone());
+            let app = &mut apps[index];
+            app.total_ms += item.total_ms;
+            for id in &item.app_ids {
+                if !app.app_ids.contains(id) {
+                    app.app_ids.push(id.clone());
+                }
+            }
+            for child in &item.children {
+                let domain = child.key.strip_prefix("site:").unwrap();
+                if let Some(row) = app.domains.iter_mut().find(|d| d.domain == domain) {
+                    row.total_ms += child.total_ms;
+                } else {
+                    app.domains.push(DomainUsage {
+                        domain: domain.into(),
+                        total_ms: child.total_ms,
+                    });
+                }
+                if !domain.is_empty() {
+                    if let Some(row) = sites.iter_mut().find(|d| d.domain == domain) {
+                        row.total_ms += child.total_ms;
+                    } else {
+                        sites.push(DomainUsage {
+                            domain: domain.into(),
+                            total_ms: child.total_ms,
+                        });
                     }
                 }
-            } else {
-                apps.push(AppUsage {
-                    app_key: item.app_key.clone(),
-                    app_name: item.name.clone(),
-                    is_browser: item.app_key == "chrome",
-                    total_ms: item.total_ms,
-                    domains: Vec::new(),
-                    app_ids: item.app_ids.clone(),
-                });
             }
+            app.domains
+                .sort_by(|a, b| b.total_ms.cmp(&a.total_ms).then(a.domain.cmp(&b.domain)));
         }
         apps.sort_by(|a, b| b.total_ms.cmp(&a.total_ms).then(a.app_key.cmp(&b.app_key)));
         sites.sort_by(|a, b| b.total_ms.cmp(&a.total_ms).then(a.domain.cmp(&b.domain)));
@@ -441,8 +528,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("Xcode", 21_900_000),
-                ("Instagram", 5_700_000),
-                ("YouTube", 4_800_000)
+                ("Chrome", 8_940_000),
+                ("Instagram", 5_700_000)
             ]
         );
         query.device_id = Some("demo-linux".into());

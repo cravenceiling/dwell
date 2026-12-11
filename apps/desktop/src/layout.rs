@@ -127,7 +127,8 @@ pub struct MapGroup {
     pub tiles: Vec<(MapItem, Rect)>,
 }
 
-pub fn map_items(device: &DeviceDay, day_total: i64) -> Vec<MapItem> {
+/// Items under 0.3% of `day_total` share one tile named `group_name`.
+pub fn map_items(device: &DeviceDay, day_total: i64, group_name: &str) -> Vec<MapItem> {
     let (small, large): (Vec<_>, Vec<_>) = device
         .items
         .iter()
@@ -151,12 +152,13 @@ pub fn map_items(device: &DeviceDay, day_total: i64) -> Vec<MapItem> {
             device_id: device.device.id.clone(),
             item: DayItem {
                 key: "other".into(),
-                name: "Other".into(),
+                name: group_name.into(),
                 kind: ItemKind::App,
                 app_key: "other".into(),
                 app_ids: vec![],
                 total_ms: small.iter().map(|i| i.total_ms).sum(),
                 sessions,
+                children: Vec::new(),
             },
             hidden: small,
             session: None,
@@ -185,7 +187,7 @@ pub fn device_groups(detail: &DayDetail, bounds: Rect) -> Vec<MapGroup> {
         .zip(boxes)
         .map(|(device, box_)| {
             let rect = box_.inset(18.0);
-            let items = map_items(&device, detail.wall_ms);
+            let items = map_items(&device, detail.wall_ms, "Other");
             let inner = Rect::new(
                 rect.x - 2.0,
                 rect.y + 22.0,
@@ -291,6 +293,7 @@ mod tests {
                 start_ms: 0,
                 end_ms: 100,
             }],
+            children: Vec::new(),
         };
         let device = DeviceDay {
             device: DeviceInfo {
@@ -329,7 +332,7 @@ mod tests {
         tiny.total_ms = 2;
         let mut device = device;
         device.items.push(tiny);
-        let items = map_items(&device, 1000);
+        let items = map_items(&device, 1000, "Other");
         assert_eq!(items.len(), 2);
         assert_eq!(items[1].item.name, "Other");
         assert_eq!(items[1].hidden.len(), 1);

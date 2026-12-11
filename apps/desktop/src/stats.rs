@@ -45,9 +45,9 @@ pub fn device_sentence(device: &DeviceDay, day_end: i64, tz: &TimeZone) -> Strin
         device.device.name,
         device.items.len(),
         if device.items.len() == 1 {
-            "app or site"
+            "app"
         } else {
-            "apps and sites"
+            "apps"
         },
         day::clock(first, day_end, tz),
         day::clock(last, day_end, tz)
@@ -152,7 +152,7 @@ mod tests {
         );
         assert_eq!(
             device_sentence(&detail.devices[0], detail.end_ms, &tz),
-            "MacBook Pro, 6 apps and sites, 08:49 to 21:10."
+            "MacBook Pro, 5 apps, 08:49 to 21:10."
         );
         assert_eq!(
             item_sentence(

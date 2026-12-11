@@ -16,6 +16,8 @@ pub const DASH: Scenes<Dash> = &[
     ("other-popover", dash::other_popover),
     ("device", dash::device),
     ("sessions", dash::sessions),
+    ("browser", dash::browser),
+    ("site", dash::site),
     ("empty", dash::empty),
     ("loading", dash::loading),
     ("error", dash::error),

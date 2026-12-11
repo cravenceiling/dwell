@@ -66,8 +66,10 @@ pub struct WeekReport {
     pub previous_wall_ms: Option<i64>,
     /// `wall_ms` divided by the days so far that recorded any time. 0 with no such day.
     pub daily_average_ms: i64,
-    /// Apps and sites across every device, most time first, ties by key.
+    /// Apps across every device, most time first, ties by key.
     pub items: Vec<WeekItem>,
+    /// Sites across browsers, for goal progress and the goal picker.
+    pub sites: Vec<WeekItem>,
     /// Devices with any time, most time first, ties by id.
     pub devices: Vec<WeekDevice>,
     /// One per goal, in the goals' order.
@@ -84,7 +86,7 @@ pub struct WeekDay {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeekItem {
-    /// `DayItem::key`: `app:{app_key}` or `site:{domain}`, the same on every device.
+    /// `DayItem::key`: `app:{app_key}` for apps, `site:{domain}` for goal candidates, the same on every device.
     pub key: String,
     pub name: String,
     pub kind: ItemKind,
@@ -152,8 +154,8 @@ pub fn report(
         (Reverse(a.total_ms), &a.device.id).cmp(&(Reverse(b.total_ms), &b.device.id))
     });
 
-    let before = merge(previous);
-    let mut items: Vec<_> = merge(days)
+    let before = merge(previous, false);
+    let mut items: Vec<_> = merge(days, false)
         .into_iter()
         .map(|(key, m)| {
             let mut ids: Vec<_> = m.ids.into_iter().collect();
@@ -172,6 +174,20 @@ pub fn report(
         .collect();
     items.sort_by(|a, b| (Reverse(a.total_ms), &a.key).cmp(&(Reverse(b.total_ms), &b.key)));
 
+    let sites = merge(days, true)
+        .into_iter()
+        .map(|(key, m)| WeekItem {
+            key,
+            name: m.name,
+            kind: m.kind,
+            app_key: m.app_key,
+            app_ids: Vec::new(),
+            total_ms: m.total_ms,
+            previous_ms: 0,
+            daily_ms: m.daily_ms,
+        })
+        .collect();
+
     let goals = goals
         .iter()
         .map(|goal| {
@@ -189,7 +205,11 @@ pub fn report(
                             .sum(),
                         GoalTarget::Site { domain } => {
                             let key = format!("site:{domain}");
-                            items.filter(|it| it.key == key).map(|it| it.total_ms).sum()
+                            items
+                                .flat_map(|it| &it.children)
+                                .filter(|it| it.key == key)
+                                .map(|it| it.total_ms)
+                                .sum()
                         }
                     };
                     let over = used_ms > goal.daily_limit_ms;
@@ -241,6 +261,7 @@ pub fn report(
         device_ms: days.iter().map(|d| d.device_ms).sum(),
         previous_wall_ms: (previous_wall_ms > 0).then_some(previous_wall_ms),
         items,
+        sites,
         devices,
         goals,
     }
@@ -257,10 +278,17 @@ struct Merged {
 }
 
 /// Items by key, summed over every device and day. A later day's name wins.
-fn merge(days: &[DayDetail]) -> BTreeMap<String, Merged> {
+fn merge(days: &[DayDetail], sites: bool) -> BTreeMap<String, Merged> {
     let mut merged: BTreeMap<String, Merged> = BTreeMap::new();
     for (i, day) in days.iter().enumerate() {
-        for item in day.devices.iter().flat_map(|d| &d.items) {
+        for item in day.devices.iter().flat_map(|d| &d.items).flat_map(|i| {
+            let items = if sites {
+                i.children.as_slice()
+            } else {
+                std::slice::from_ref(i)
+            };
+            items.iter().filter(move |c| !sites || c.key != "site:")
+        }) {
             let m = merged.entry(item.key.clone()).or_insert_with(|| Merged {
                 name: String::new(),
                 kind: item.kind,
@@ -437,6 +465,7 @@ mod tests {
             app_ids: ids.iter().map(|s| s.to_string()).collect(),
             total_ms,
             sessions: vec![],
+            children: Vec::new(),
         }
     }
 
@@ -474,8 +503,15 @@ mod tests {
                         "Old Mac",
                         1,
                         vec![
-                            item("app:chrome", "Chrome", &["com.google.Chrome"], 3_600_000),
-                            item("site:github.com", "GitHub", &[], 1_200_000),
+                            DayItem {
+                                children: vec![item(
+                                    "site:github.com",
+                                    "github.com",
+                                    &[],
+                                    1_200_000,
+                                )],
+                                ..item("app:chrome", "Chrome", &["com.google.Chrome"], 4_800_000)
+                            },
                             item("app:code", "Code", &["z.code", "a.code"], 60_000),
                         ],
                     ),
@@ -497,15 +533,15 @@ mod tests {
                     "a",
                     "Mac",
                     9,
-                    vec![
-                        item(
+                    vec![DayItem {
+                        children: vec![item("site:github.com", "github.com", &[], 2_400_000)],
+                        ..item(
                             "app:chrome",
                             "Google Chrome",
                             &["com.google.Chrome"],
-                            600_000,
-                        ),
-                        item("site:github.com", "GitHub", &[], 2_400_000),
-                    ],
+                            3_000_000,
+                        )
+                    }],
                 )],
             ),
             empty(),
@@ -520,10 +556,10 @@ mod tests {
                     "a",
                     "Mac",
                     1,
-                    vec![
-                        item("app:chrome", "Chrome", &[], 1_200_000),
-                        item("site:github.com", "GitHub", &[], 600_000),
-                    ],
+                    vec![DayItem {
+                        children: vec![item("site:github.com", "github.com", &[], 600_000)],
+                        ..item("app:chrome", "Chrome", &[], 1_800_000)
+                    }],
                 )],
             ),
             day(
@@ -579,17 +615,16 @@ mod tests {
         assert_eq!(
             items,
             [
-                ("app:chrome", "Google Chrome", 6_000_000, 1_800_000),
-                ("site:github.com", "GitHub", 3_600_000, 600_000),
+                ("app:chrome", "Google Chrome", 9_600_000, 2_400_000),
                 ("app:code", "Code", 60_000, 0),
                 ("app:zed", "Zed", 60_000, 0),
             ]
         );
         assert_eq!(r.items[0].app_ids, ["com.google.Chrome", "chrome.exe"]);
-        assert_eq!(r.items[0].daily_ms, [5_400_000, 0, 600_000, 0, 0, 0, 0]);
-        assert_eq!(r.items[1].kind, ItemKind::Site);
-        assert_eq!(r.items[1].app_key, "");
-        assert_eq!(r.items[2].app_ids, ["a.code", "z.code"]);
+        assert_eq!(r.items[0].daily_ms, [6_600_000, 0, 3_000_000, 0, 0, 0, 0]);
+        assert!(r.items.iter().all(|i| i.kind == ItemKind::App));
+        assert_eq!(r.items[1].app_ids, ["a.code", "z.code"]);
+        assert_eq!(r.sites[0].total_ms, 3_600_000);
 
         let devices: Vec<_> = r
             .devices
@@ -670,9 +705,9 @@ mod tests {
         assert_eq!(
             r.goals[1].days,
             expect([
-                GoalDay::Over { used_ms: 5_400_000 },
+                GoalDay::Over { used_ms: 6_600_000 },
                 GoalDay::Untracked,
-                GoalDay::Today { used_ms: 600_000 },
+                GoalDay::Today { used_ms: 3_000_000 },
             ])
         );
         assert_eq!((r.goals[1].met, r.goals[1].judged), (0, 1));
@@ -695,6 +730,66 @@ mod tests {
         );
         assert_eq!(r.goals[3].goal, goals[3]);
         assert_eq!((r.goals[3].met, r.goals[3].judged), (1, 1));
+    }
+
+    #[test]
+    fn site_goals_and_candidates_sum_children_across_browsers_and_devices() {
+        let mut chrome = item("app:chrome", "Chrome", &[], 120_000);
+        chrome.children = vec![
+            item("site:example.org", "example.org", &[], 90_000),
+            item("site:", "Other", &[], 30_000),
+        ];
+        let mut firefox = item("app:firefox", "Firefox", &[], 80_000);
+        firefox.children = vec![item("site:example.org", "example.org", &[], 80_000)];
+        let mut phone = chrome.clone();
+        phone.total_ms = 20_000;
+        phone.children.truncate(1);
+        phone.children[0].total_ms = 20_000;
+        let days = vec![day(
+            200_000,
+            vec![
+                device("a", "Mac", 0, vec![chrome, firefox]),
+                device("b", "Phone", 0, vec![phone]),
+            ],
+        )];
+        let goals = [
+            goal(
+                GoalTarget::Site {
+                    domain: "example.org".into(),
+                },
+                180_000,
+            ),
+            goal(
+                GoalTarget::App {
+                    app_key: "chrome".into(),
+                    name: "Chrome".into(),
+                },
+                150_000,
+            ),
+        ];
+        let r = report(date(2026, 11, 9), date(2026, 11, 10), &days, &[], &goals);
+        assert_eq!(
+            r.items
+                .iter()
+                .map(|i| (&*i.key, i.total_ms))
+                .collect::<Vec<_>>(),
+            [("app:chrome", 140_000), ("app:firefox", 80_000)]
+        );
+        assert_eq!(r.goals[0].days, [GoalDay::Over { used_ms: 190_000 }]);
+        assert_eq!(r.goals[1].days, [GoalDay::Met { used_ms: 140_000 }]);
+        assert_eq!(r.sites.len(), 1);
+        assert_eq!(
+            (&*r.sites[0].key, r.sites[0].total_ms),
+            ("site:example.org", 190_000)
+        );
+        for candidates in [
+            crate::ui::goals::candidates(&[], &days[0]),
+            crate::ui::goals::week_candidates(&[], &r),
+        ] {
+            let site = candidates.iter().find(|c| matches!(&c.goal.target, GoalTarget::Site { domain } if domain == "example.org")).unwrap();
+            assert_eq!(site.spent_ms, 190_000);
+            assert!(!candidates.iter().any(|c| matches!(&c.goal.target, GoalTarget::Site { domain } if domain.is_empty() || domain == "Other")));
+        }
     }
 
     #[test]
@@ -723,6 +818,7 @@ mod tests {
             daily_average_ms: walls.iter().filter(|w| **w > 0).sum::<i64>()
                 / walls.iter().filter(|w| **w > 0).count().max(1) as i64,
             items: vec![],
+            sites: vec![],
             devices: vec![],
             goals: vec![],
         }

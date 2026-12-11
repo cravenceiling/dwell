@@ -60,7 +60,12 @@ fn same(a: &GoalTarget, b: &GoalTarget) -> bool {
 /// time first, without the ones that already have a goal.
 pub fn candidates(goals: &[Goal], detail: &DayDetail) -> Vec<Candidate> {
     let mut merged = HashMap::new();
-    for item in detail.devices.iter().flat_map(|d| &d.items) {
+    for item in detail
+        .devices
+        .iter()
+        .flat_map(|d| &d.items)
+        .flat_map(|i| std::iter::once(i).chain(i.children.iter().filter(|c| c.key != "site:")))
+    {
         merged.entry(&item.key).or_insert((item, 0)).1 += item.total_ms;
     }
     let mut merged: Vec<_> = merged.into_values().collect();
@@ -79,7 +84,9 @@ pub fn week_candidates(goals: &[Goal], report: &WeekReport) -> Vec<Candidate> {
         .filter(|d| !d.future && d.wall_ms > 0)
         .count()
         .max(1) as i64;
-    let items = report.items.iter().map(|i| {
+    let mut ranked: Vec<_> = report.items.iter().chain(&report.sites).collect();
+    ranked.sort_by(|a, b| b.total_ms.cmp(&a.total_ms).then(a.key.cmp(&b.key)));
+    let items = ranked.into_iter().map(|i| {
         (
             i.kind,
             i.app_key.as_str(),

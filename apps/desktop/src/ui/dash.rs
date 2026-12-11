@@ -97,7 +97,15 @@ pub struct Loaded {
 pub enum Drill {
     Day,
     Device(String),
-    Item { device: String, key: String },
+    Item {
+        device: String,
+        key: String,
+    },
+    Site {
+        device: String,
+        browser: String,
+        key: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,7 +215,7 @@ impl Dash {
         let report = week::report(monday, day::today(tz), &days, &previous, &[]);
         Ok(WeekLoaded {
             monday,
-            palette: week_palette(shared, &report.items),
+            palette: week_palette(shared, &report.items, &report.sites),
             days,
             previous,
             report,
@@ -230,7 +238,7 @@ impl Dash {
             }
         }
         if let WeekLoad::Ready(w) = &mut self.week {
-            let palette = week_palette(&self.shared, &w.report.items);
+            let palette = week_palette(&self.shared, &w.report.items, &w.report.sites);
             if palette != w.palette {
                 Arc::make_mut(w).palette = palette;
                 changed = true;
@@ -344,6 +352,23 @@ impl Dash {
         let device = |id: &str| detail.devices.iter().find(|d| d.device.id == id);
         self.drill = match std::mem::replace(&mut self.drill, Drill::Day) {
             Drill::Device(d) if device(&d).is_some() => Drill::Device(d),
+            Drill::Site {
+                device: d,
+                browser,
+                key,
+            } => match device(&d) {
+                Some(v) if day::item(v, &format!("{browser}/{key}")).is_some() => Drill::Site {
+                    device: d,
+                    browser,
+                    key,
+                },
+                Some(v) if day::item(v, &browser).is_some() => Drill::Item {
+                    device: d,
+                    key: browser,
+                },
+                Some(_) => Drill::Device(d),
+                None => Drill::Day,
+            },
             Drill::Item { device: d, key } => match device(&d) {
                 Some(v) if v.items.iter().any(|i| i.key == key) => Drill::Item { device: d, key },
                 Some(_) => Drill::Device(d),
@@ -507,6 +532,17 @@ impl Dash {
         let (drill, focus) = match &self.drill {
             Drill::Day => return false,
             Drill::Device(d) => (Drill::Day, format!("hdr-{d}")),
+            Drill::Site {
+                device,
+                browser,
+                key,
+            } => (
+                Drill::Item {
+                    device: device.clone(),
+                    key: browser.clone(),
+                },
+                format!("tile-{device}/{browser}/{key}"),
+            ),
             Drill::Item { device, key } => (
                 Drill::Device(device.clone()),
                 format!("tile-{device}/{key}"),
@@ -597,9 +633,10 @@ fn palette(shared: &Shared, detail: &DayDetail) -> Palette {
 
 /// Colours for the week's items, from one merged day: the same keys and seeds as the day's
 /// treemap, so an item keeps its colour unless the week has a different set to separate it from.
-fn week_palette(shared: &Shared, items: &[WeekItem]) -> Palette {
+fn week_palette(shared: &Shared, items: &[WeekItem], sites: &[WeekItem]) -> Palette {
     let items = items
         .iter()
+        .chain(sites)
         .map(|i| DayItem {
             key: i.key.clone(),
             name: i.name.clone(),
@@ -608,6 +645,7 @@ fn week_palette(shared: &Shared, items: &[WeekItem]) -> Palette {
             app_ids: i.app_ids.clone(),
             total_ms: i.total_ms,
             sessions: Vec::new(),
+            children: Vec::new(),
         })
         .collect();
     palette(
@@ -640,14 +678,15 @@ fn cell_exists(detail: &DayDetail, id: &str) -> bool {
         else {
             return false;
         };
-        rest == "other"
-            || d.items.iter().any(|i| {
-                rest == i.key
-                    || rest
-                        .strip_prefix(i.key.as_str())
-                        .and_then(|r| r.strip_prefix('/'))
-                        .and_then(|n| n.parse::<usize>().ok())
-                        .is_some_and(|n| n < i.sessions.len())
-            })
+        if rest == "other" || day::item(d, rest).is_some() {
+            return true;
+        }
+        rest.rsplit_once('/').is_some_and(|(path, index)| {
+            if index == "other" {
+                return day::item(d, path).is_some_and(|i| !i.children.is_empty());
+            }
+            day::item(d, path)
+                .is_some_and(|i| index.parse::<usize>().is_ok_and(|n| n < i.sessions.len()))
+        })
     })
 }

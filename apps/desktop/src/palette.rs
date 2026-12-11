@@ -49,7 +49,12 @@ impl Palette {
         on_seed: impl Fn() + Clone + Send + 'static,
     ) -> Palette {
         let mut ranked = HashMap::new();
-        for item in detail.devices.iter().flat_map(|d| &d.items) {
+        for item in detail
+            .devices
+            .iter()
+            .flat_map(|d| &d.items)
+            .flat_map(|i| std::iter::once(i).chain(&i.children))
+        {
             let entry = ranked.entry(item.key.clone()).or_insert((0, item));
             entry.0 += item.total_ms;
         }
@@ -302,10 +307,10 @@ mod tests {
             ("app:vscode", 0x47ebdc, 0x00d0d9, Rgb::BLACK),
             ("app:slack", 0xc030ce, 0xb30095, Rgb::WHITE),
             ("site:youtube.com", 0xff9386, 0xec7282, Rgb::BLACK),
-            ("site:news.ycombinator.com", 0xfdc233, 0xf49f1d, Rgb::BLACK),
+            ("site:news.ycombinator.com", 0xff9857, 0xf07551, Rgb::BLACK),
             ("app:com.apple.mail", 0x5b3cf9, 0x5c00d7, Rgb::WHITE),
             ("app:com.apple.Terminal", 0x2d7a82, 0x126371, Rgb::WHITE),
-            ("app:chrome", 0xace709, 0x5ed740, Rgb::BLACK),
+            ("app:chrome", 0xfdc233, 0xf49f1d, Rgb::BLACK),
         ] {
             for dark in [true, false] {
                 let style = palette.style(key, dark);
@@ -320,7 +325,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(palette.styles.len(), 13);
+        assert_eq!(palette.styles.len(), 14);
         let github = palette.style("site:github.com", true).base.lch();
         let terminal = palette.style("app:com.apple.Terminal", true).base.lch();
         assert!((colors::ok_distance(github, terminal) - 0.0811).abs() < 0.0001);
@@ -335,6 +340,9 @@ mod tests {
         detail.devices.reverse();
         for device in &mut detail.devices {
             device.items.reverse();
+            for item in &mut device.items {
+                item.children.reverse();
+            }
         }
         assert_eq!(palette, Palette::build(&detail, &seeds, true, || {}));
     }

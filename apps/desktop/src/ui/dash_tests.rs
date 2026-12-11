@@ -15,7 +15,8 @@ use std::sync::{Mutex, OnceLock};
 
 const MAC: &str = "demo-mac";
 const XCODE: &str = "demo-mac/app:com.apple.dt.Xcode";
-const GITHUB: &str = "demo-mac/site:github.com";
+const CHROME: &str = "demo-mac/app:chrome";
+const GITHUB: &str = "demo-mac/app:chrome/site:github.com";
 const FRAME: f64 = 1.0 / 60.0;
 
 fn shared() -> Arc<Shared> {
@@ -140,6 +141,7 @@ fn add_small_items(detail: &mut DayDetail) {
                 start_ms,
                 end_ms: start_ms + 60_000,
             }],
+            children: Vec::new(),
         });
     }
 }
@@ -233,6 +235,118 @@ fn pressing_the_first_tile_drills_and_focuses_its_first_session() {
 }
 
 #[test]
+fn browser_sites_drill_and_back_restore_the_tile_and_breadcrumbs() {
+    let mut rt = runtime((1280.0, 800.0));
+    assert!(!tile_keys(&rt).contains(&format!("tile-{GITHUB}")));
+    press(&mut rt, &format!("tile-{CHROME}"));
+    assert_eq!(
+        rt.state.drill,
+        Drill::Item {
+            device: MAC.into(),
+            key: "app:chrome".into()
+        }
+    );
+    assert_eq!(
+        tile_keys(&rt),
+        [
+            format!("tile-{GITHUB}"),
+            format!("tile-{CHROME}/site:youtube.com"),
+            format!("tile-{CHROME}/site:")
+        ]
+    );
+    let headline = |rt: &Runtime<Dash>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("headline"))
+            .unwrap()
+            .text
+            .unwrap()
+    };
+    assert_eq!(headline(&rt), "1h 40m");
+    press(&mut rt, &format!("tile-{GITHUB}"));
+    assert_eq!(
+        rt.state.drill,
+        Drill::Site {
+            device: MAC.into(),
+            browser: "app:chrome".into(),
+            key: "site:github.com".into()
+        }
+    );
+    assert_eq!(headline(&rt), "55m");
+    assert_eq!(
+        tile_keys(&rt),
+        [format!("tile-{GITHUB}/0"), format!("tile-{GITHUB}/1")]
+    );
+    let crumbs: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("crumb-")))
+        .filter_map(|e| e.text)
+        .collect();
+    assert_eq!(
+        crumbs,
+        ["All devices", "MacBook Pro", "Chrome", "github.com"]
+    );
+    key(&mut rt, Key::Enter, false);
+    assert!(
+        matches!(rt.state.drill, Drill::Site { .. }),
+        "Return on a session stays in place"
+    );
+    key(&mut rt, Key::Escape, false);
+    assert_eq!(
+        rt.state.drill,
+        Drill::Item {
+            device: MAC.into(),
+            key: "app:chrome".into()
+        }
+    );
+    assert_eq!(focused(&rt), Some(format!("tile-{GITHUB}")));
+    press(&mut rt, &format!("tile-{CHROME}/site:"));
+    assert_eq!(headline(&rt), "5m");
+    assert!(matches!(&rt.state.drill, Drill::Site { key, .. } if key == "site:"));
+    press(&mut rt, "crumb-item");
+    assert_eq!(
+        rt.state.drill,
+        Drill::Item {
+            device: MAC.into(),
+            key: "app:chrome".into()
+        }
+    );
+    key(&mut rt, Key::Escape, false);
+    assert_eq!(rt.state.drill, Drill::Device(MAC.into()));
+    assert_eq!(focused(&rt), Some(format!("tile-{CHROME}")));
+}
+
+#[test]
+fn a_site_reload_falls_back_through_browser_device_and_day() {
+    let mut rt = runtime((1280.0, 800.0));
+    press(&mut rt, &format!("tile-{CHROME}"));
+    press(&mut rt, &format!("tile-{GITHUB}"));
+    reload(&mut rt, |d| {
+        d.devices[0]
+            .items
+            .iter_mut()
+            .find(|i| i.key == "app:chrome")
+            .unwrap()
+            .children
+            .retain(|i| i.key != "site:github.com")
+    });
+    assert_eq!(
+        rt.state.drill,
+        Drill::Item {
+            device: MAC.into(),
+            key: "app:chrome".into()
+        }
+    );
+    reload(&mut rt, |d| {
+        d.devices[0].items.retain(|i| i.key != "app:chrome")
+    });
+    assert_eq!(rt.state.drill, Drill::Device(MAC.into()));
+    reload(&mut rt, |d| d.devices.retain(|v| v.device.id != MAC));
+    assert_eq!(rt.state.drill, Drill::Day);
+}
+
+#[test]
 fn hover_opens_after_300_ms_switches_at_once_and_leaves_after_90() {
     let mut rt = runtime((1280.0, 800.0));
     let (x, y) = rt.find(&format!("tile-{XCODE}")).unwrap();
@@ -244,17 +358,17 @@ fn hover_opens_after_300_ms_switches_at_once_and_leaves_after_90() {
     assert_eq!(rt.state.popover, None, "not before 300 ms");
     settle(&mut rt, 0.15);
     assert_eq!(rt.state.popover.as_deref(), Some(XCODE));
-    let (gx, gy) = rt.find(&format!("tile-{GITHUB}")).unwrap();
+    let (gx, gy) = rt.find(&format!("tile-{CHROME}")).unwrap();
     rt.pointer_move(gx, gy);
     rt.frame(FRAME);
     assert_eq!(
         rt.state.popover.as_deref(),
-        Some(GITHUB),
+        Some(CHROME),
         "an open card follows at once"
     );
     rt.pointer_move(4.0, 4.0);
     settle(&mut rt, 0.05);
-    assert_eq!(rt.state.popover.as_deref(), Some(GITHUB), "90 ms grace");
+    assert_eq!(rt.state.popover.as_deref(), Some(CHROME), "90 ms grace");
     settle(&mut rt, 0.1);
     assert_eq!(rt.state.popover, None);
     assert_eq!(rt.state.hovered, None);
@@ -282,7 +396,7 @@ fn a_reload_keeps_the_card_and_focus() {
     key(&mut rt, Key::Right, false);
     assert_eq!(
         focused(&rt),
-        Some(format!("tile-{GITHUB}")),
+        Some(format!("tile-{CHROME}")),
         "arrows rove in layout order"
     );
     let (x, y) = rt.find(&format!("tile-{XCODE}")).unwrap();
@@ -295,7 +409,7 @@ fn a_reload_keeps_the_card_and_focus() {
         mac.items[0].total_ms -= 60_000;
     });
     assert_eq!(rt.state.popover.as_deref(), Some(XCODE));
-    assert_eq!(focused(&rt), Some(format!("tile-{GITHUB}")));
+    assert_eq!(focused(&rt), Some(format!("tile-{CHROME}")));
     let card = rt.presented("popover").unwrap();
     reload(&mut rt, |d| {
         let phone = d
@@ -314,7 +428,7 @@ fn a_reload_keeps_the_card_and_focus() {
         (after.1 - card.1).abs() < 0.01,
         "and does not fade it again"
     );
-    assert_eq!(focused(&rt), Some(format!("tile-{GITHUB}")));
+    assert_eq!(focused(&rt), Some(format!("tile-{CHROME}")));
 }
 
 #[test]
@@ -650,6 +764,7 @@ fn candidates_skip_targets_that_have_goals() {
         [
             "Screen time",
             "Xcode",
+            "Chrome",
             "Instagram",
             "YouTube",
             "github.com",
@@ -659,8 +774,7 @@ fn candidates_skip_targets_that_have_goals() {
             "youtube.com",
             "news.ycombinator.com",
             "Mail",
-            "Terminal",
-            "Chrome"
+            "Terminal"
         ],
         "Screen time, then the top 12 apps and sites by time on all devices"
     );
@@ -681,7 +795,7 @@ fn candidates_skip_targets_that_have_goals() {
             3_600_000,
         ),
     ]);
-    assert_eq!(&some[..3], ["Instagram", "YouTube", "Messages"]);
+    assert_eq!(&some[..3], ["Chrome", "Instagram", "YouTube"]);
     assert!(
         !some
             .iter()
@@ -874,8 +988,8 @@ fn week_candidates_come_from_the_week() {
         [
             ("Screen time", 3_600_000, 37_358_142),
             ("Xcode", 15_300_000, 14_693_571),
+            ("Chrome", 7_200_000, 7_172_142),
             ("Instagram", 5_400_000, 4_902_857),
-            ("YouTube", 5_400_000, 4_525_714),
         ]
     );
     rt.update(|d, _| goals::open(d));

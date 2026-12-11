@@ -1,4 +1,4 @@
-//! The Week screen: headline, a seven-day chart stacked by app, then the week's apps and sites,
+//! The Week screen: headline, a seven-day chart stacked by app, then the week's apps,
 //! goals and devices. The body scrolls under the headline when the window is short.
 
 use crate::day;
@@ -17,7 +17,7 @@ use std::f32::consts::PI;
 const CHART_H: f32 = 150.0;
 const HEADROOM: f32 = 20.0;
 const GUTTER: f32 = 56.0;
-/// Items listed under "Apps and sites". Each has its own colour in the bars, so every coloured
+/// Items listed under "Apps". Each has its own colour in the bars, so every coloured
 /// segment has a row; the rest share one neutral segment.
 const ROWS: usize = 8;
 
@@ -342,9 +342,7 @@ fn card(key: &str, title: &str, action: Option<El>, page: &Page) -> El {
 }
 
 fn items_card(w: &WeekLoaded, page: &Page, t: &Tones, dark: bool) -> El {
-    let mut card = card("week-items", "Apps and sites", None, page)
-        .w(380.0)
-        .grow(1.0);
+    let mut card = card("week-items", "Apps", None, page).w(380.0).grow(1.0);
     for (i, item) in w.report.items.iter().take(ROWS).enumerate() {
         card = card.child(item_row(i, item, w, page, t, dark));
     }

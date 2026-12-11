@@ -463,25 +463,44 @@ fn focus<'a>(s: &Dash, l: &'a Loaded) -> Focus<'a> {
             },
             None => day_focus(Vec::new()),
         },
-        Drill::Item { device: id, key } => {
-            match device(id).and_then(|v| v.items.iter().find(|i| &i.key == key).map(|i| (v, i))) {
-                Some((v, i)) => Focus {
-                    total_ms: i.total_ms,
-                    sentence: stats::item_sentence(i, &v.device.name, d.end_ms, tz),
-                    crumbs: vec![
-                        ("crumb-day", "All devices".into(), Some(Drill::Day)),
-                        (
-                            "crumb-device",
-                            v.device.name.clone(),
-                            Some(Drill::Device(id.clone())),
-                        ),
-                        ("crumb-item", i.name.clone(), None),
-                    ],
+        Drill::Item { device: id, key }
+        | Drill::Site {
+            device: id,
+            browser: key,
+            ..
+        } => match device(id).and_then(|v| day::item(v, key).map(|i| (v, i))) {
+            Some((v, browser)) => {
+                let mut crumbs = vec![
+                    ("crumb-day", "All devices".into(), Some(Drill::Day)),
+                    (
+                        "crumb-device",
+                        v.device.name.clone(),
+                        Some(Drill::Device(id.clone())),
+                    ),
+                    ("crumb-item", browser.name.clone(), None),
+                ];
+                let item = if let Drill::Site { key: site, .. } = &s.drill {
+                    crumbs[2].2 = Some(Drill::Item {
+                        device: id.clone(),
+                        key: key.clone(),
+                    });
+                    let Some(site) = browser.children.iter().find(|i| i.key == *site) else {
+                        return day_focus(Vec::new());
+                    };
+                    crumbs.push(("crumb-site", site.name.clone(), None));
+                    site
+                } else {
+                    browser
+                };
+                Focus {
+                    total_ms: item.total_ms,
+                    sentence: stats::item_sentence(item, &v.device.name, d.end_ms, tz),
+                    crumbs,
                     loaded: l,
-                },
-                None => day_focus(Vec::new()),
+                }
             }
-        }
+            None => day_focus(Vec::new()),
+        },
     }
 }
 
@@ -507,10 +526,11 @@ fn crumbs(list: Vec<(&'static str, String, Option<Drill>)>, page: &Page) -> El {
                 .role("link")
                 .label(name)
                 .focusable(true)
+                .focus_return("map")
                 .color(page.sub)
                 .hover(page.hover)
                 .on_press_tx(move |d: &mut Dash, tx| d.drill_to(drill.clone(), tx)),
-            None => t.color(page.text),
+            None => t.key(format!("{key}-current")).color(page.text),
         });
         if i < last {
             r = r.child(icon(&NEXT, 11.0).color(page.faint));
