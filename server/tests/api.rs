@@ -5,9 +5,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 fn app(dir: &tempfile::TempDir) -> Router {
-    dwell_server::router(
-        dwell_server::open_db(&dir.path().join("s.db").to_string_lossy()).unwrap(),
-    )
+    dwell_server::router(dwell_server::open_db(&dir.path().join("s.db").to_string_lossy()).unwrap())
 }
 
 const NONCE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -52,7 +50,10 @@ async fn first_writer_claims_the_space() {
     let url = "/v1/spaces/abc123/batches";
     assert_eq!(
         call(&app, "GET", url, Some("t1"), String::new()).await,
-        (StatusCode::OK, r#"{"batches":[],"more":false,"head":0}"#.into())
+        (
+            StatusCode::OK,
+            r#"{"batches":[],"more":false,"head":0}"#.into()
+        )
     );
     assert_eq!(
         call(&app, "POST", url, Some("t1"), push_body("d1", "aGVsbG8=")).await,

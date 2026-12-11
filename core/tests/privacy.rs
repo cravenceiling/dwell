@@ -5,10 +5,15 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use dwell_core::{Activity, Platform, Dwell, WebPage};
+use dwell_core::{Activity, Dwell, Platform, WebPage};
 
 /// Every secret the inputs below carry. None may reach the database.
-const SECRETS: &[&str] = &["secret-path", "secret-query", "secret-fragment", "Secret Title"];
+const SECRETS: &[&str] = &[
+    "secret-path",
+    "secret-query",
+    "secret-fragment",
+    "Secret Title",
+];
 const URL: &str = "https://www.example.com/secret-path/page?q=secret-query#secret-fragment";
 
 fn free_port() -> u16 {
@@ -126,7 +131,8 @@ fn urls_and_titles_never_reach_the_database() {
 #[test]
 fn the_database_and_its_directory_are_private_whatever_the_umask() {
     use std::os::unix::fs::PermissionsExt;
-    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     let set = |path: &std::path::Path, mode: u32| {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
     };
@@ -146,7 +152,12 @@ fn the_database_and_its_directory_are_private_whatever_the_umask() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("data").join("dwell");
     let db = dir.join("dwell.db");
-    let m = Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
+    let m = Dwell::open(
+        db.to_string_lossy().into_owned(),
+        "box".into(),
+        Platform::Linux,
+    )
+    .unwrap();
     write(&m);
     assert_eq!(mode(&dir), 0o700);
     for file in ["dwell.db", "dwell.db-wal", "dwell.db-shm"] {
@@ -162,7 +173,12 @@ fn the_database_and_its_directory_are_private_whatever_the_umask() {
             set(&dir.join(file), 0o644);
         }
     }
-    let m = Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
+    let m = Dwell::open(
+        db.to_string_lossy().into_owned(),
+        "box".into(),
+        Platform::Linux,
+    )
+    .unwrap();
     write(&m);
     assert_eq!(mode(&dir), 0o755);
     for file in ["dwell.db", "dwell.db-wal", "dwell.db-shm"] {
@@ -188,7 +204,11 @@ fn a_database_in_a_shared_directory_leaves_the_directory_alone() {
     }
     let before = std::fs::metadata(tmp).unwrap().permissions().mode();
     let db = tmp.join(format!("dwell-privacy-{}.db", std::process::id()));
-    let m = Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux);
+    let m = Dwell::open(
+        db.to_string_lossy().into_owned(),
+        "box".into(),
+        Platform::Linux,
+    );
     let mode = std::fs::metadata(&db).map(|m| m.permissions().mode() & 0o777);
     drop(m);
     for suffix in ["", "-wal", "-shm"] {
@@ -216,7 +236,10 @@ fn a_database_from_an_early_build_is_refused_clearly() {
     let Err(e) = Dwell::open(path.clone(), "box".into(), Platform::Linux) else {
         panic!("an early database opened");
     };
-    assert!(matches!(&e, dwell_core::DwellError::OldDatabase { path: refused } if *refused == path), "{e:?}");
+    assert!(
+        matches!(&e, dwell_core::DwellError::OldDatabase { path: refused } if *refused == path),
+        "{e:?}"
+    );
     assert!(e.to_string().contains("early test build"), "{e}");
 }
 
@@ -226,7 +249,8 @@ fn a_database_from_an_early_build_is_refused_clearly() {
 #[test]
 fn only_folders_the_core_creates_become_private() {
     use std::os::unix::fs::PermissionsExt;
-    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
     let root = tempfile::tempdir().unwrap();
     let projects = root.path().join("projects");
     std::fs::create_dir(&projects).unwrap();
@@ -234,12 +258,26 @@ fn only_folders_the_core_creates_become_private() {
     let before = mode(&projects);
 
     let beside = projects.join("x.db");
-    drop(Dwell::open(beside.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(
+        Dwell::open(
+            beside.to_string_lossy().into_owned(),
+            "box".into(),
+            Platform::Linux,
+        )
+        .unwrap(),
+    );
     assert_eq!(mode(&projects), before);
     assert_eq!(mode(&beside) & 0o777, 0o600);
 
     let nested = projects.join("a").join("b").join("x.db");
-    drop(Dwell::open(nested.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(
+        Dwell::open(
+            nested.to_string_lossy().into_owned(),
+            "box".into(),
+            Platform::Linux,
+        )
+        .unwrap(),
+    );
     assert_eq!(mode(&projects), before);
     assert_eq!(mode(&projects.join("a")) & 0o777, 0o700);
     assert_eq!(mode(&projects.join("a").join("b")) & 0o777, 0o700);
@@ -252,7 +290,14 @@ fn only_folders_the_core_creates_become_private() {
 fn a_symlinked_database_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real.db");
-    drop(Dwell::open(real.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(
+        Dwell::open(
+            real.to_string_lossy().into_owned(),
+            "box".into(),
+            Platform::Linux,
+        )
+        .unwrap(),
+    );
     let link = dir.path().join("link.db");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let link = link.to_string_lossy().into_owned();
@@ -273,9 +318,15 @@ fn a_symlinked_database_is_refused() {
 fn a_file_uri_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let uri = format!("file:{}", dir.path().join("x.db").display());
-    for uri in [uri.clone(), uri.replace("file:", "FILE:"), "file::memory:".to_owned()] {
+    for uri in [
+        uri.clone(),
+        uri.replace("file:", "FILE:"),
+        "file::memory:".to_owned(),
+    ] {
         match Dwell::open(uri.clone(), "box".into(), Platform::Linux) {
-            Err(dwell_core::DwellError::Storage(why)) => assert!(why.contains("file: URIs"), "{why}"),
+            Err(dwell_core::DwellError::Storage(why)) => {
+                assert!(why.contains("file: URIs"), "{why}")
+            }
             other => panic!("{uri}: expected a Storage error, got {:?}", other.err()),
         }
     }
@@ -289,13 +340,21 @@ fn a_file_uri_is_refused() {
 #[test]
 fn dot_dot_in_the_path_leaves_the_existing_folder_alone() {
     use std::os::unix::fs::PermissionsExt;
-    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
     let root = tempfile::tempdir().unwrap();
     let existing = root.path().join("existing");
     std::fs::create_dir(&existing).unwrap();
     std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o775)).unwrap();
     let db = existing.join("new").join("..").join("x.db");
-    drop(Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(
+        Dwell::open(
+            db.to_string_lossy().into_owned(),
+            "box".into(),
+            Platform::Linux,
+        )
+        .unwrap(),
+    );
     assert_eq!(mode(&existing), 0o775);
     assert_eq!(mode(&existing.join("new")), 0o700);
     assert_eq!(mode(&existing.join("x.db")) & 0o777, 0o600);
@@ -308,7 +367,14 @@ fn a_symlinked_sidecar_is_refused_and_its_target_left_alone() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("x.db");
-    drop(Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap());
+    drop(
+        Dwell::open(
+            db.to_string_lossy().into_owned(),
+            "box".into(),
+            Platform::Linux,
+        )
+        .unwrap(),
+    );
     let victim = dir.path().join("victim");
     std::fs::write(&victim, "not the database").unwrap();
     std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -316,13 +382,20 @@ fn a_symlinked_sidecar_is_refused_and_its_target_left_alone() {
         let planted = dir.path().join(sidecar);
         let _ = std::fs::remove_file(&planted);
         std::os::unix::fs::symlink(&victim, &planted).unwrap();
-        match Dwell::open(db.to_string_lossy().into_owned(), "box".into(), Platform::Linux) {
+        match Dwell::open(
+            db.to_string_lossy().into_owned(),
+            "box".into(),
+            Platform::Linux,
+        ) {
             Err(dwell_core::DwellError::Storage(why)) => assert!(why.contains("symlink"), "{why}"),
             other => panic!("{sidecar}: expected a Storage error, got {:?}", other.err()),
         }
         std::fs::remove_file(&planted).unwrap();
     }
-    assert_eq!(std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777, 0o644);
+    assert_eq!(
+        std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
 }
 
 /// A database under a symlinked folder, such as macOS's /tmp, still opens,
@@ -336,7 +409,12 @@ fn a_symlinked_folder_still_works() {
     std::fs::create_dir(&real).unwrap();
     let link = root.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let m = Dwell::open(link.join("x.db").to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
+    let m = Dwell::open(
+        link.join("x.db").to_string_lossy().into_owned(),
+        "box".into(),
+        Platform::Linux,
+    )
+    .unwrap();
     m.heartbeat(
         1_000,
         Some(Activity {
@@ -347,7 +425,11 @@ fn a_symlinked_folder_still_works() {
     )
     .unwrap();
     for file in ["x.db", "x.db-wal", "x.db-shm"] {
-        let mode = std::fs::metadata(real.join(file)).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(real.join(file))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600, "{file}");
     }
 }
@@ -372,7 +454,12 @@ fn a_symlinked_folder_with_a_non_utf8_name_opens_the_same_file() {
     }
     let link = root.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let m = Dwell::open(link.join("x.db").to_string_lossy().into_owned(), "box".into(), Platform::Linux).unwrap();
+    let m = Dwell::open(
+        link.join("x.db").to_string_lossy().into_owned(),
+        "box".into(),
+        Platform::Linux,
+    )
+    .unwrap();
     m.heartbeat(
         1_000,
         Some(Activity {
@@ -383,12 +470,27 @@ fn a_symlinked_folder_with_a_non_utf8_name_opens_the_same_file() {
     )
     .unwrap();
     drop(m);
-    let mut names: Vec<_> = std::fs::read_dir(root.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    let mut names: Vec<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
     names.sort();
-    assert_eq!(names, [std::ffi::OsString::from("link"), real.file_name().unwrap().to_owned()]);
+    assert_eq!(
+        names,
+        [
+            std::ffi::OsString::from("link"),
+            real.file_name().unwrap().to_owned()
+        ]
+    );
     let db = real.join("x.db");
-    assert!(std::fs::metadata(&db).unwrap().len() > 0, "SQLite wrote another file");
-    assert_eq!(std::fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(
+        std::fs::metadata(&db).unwrap().len() > 0,
+        "SQLite wrote another file"
+    );
+    assert_eq!(
+        std::fs::metadata(&db).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 /// A database of ours with no read bit is refused with the command that fixes
@@ -410,13 +512,32 @@ fn an_unreadable_database_of_ours_is_refused_with_a_command_that_fixes_it() {
             eprintln!("skipped: this user can read a {mode:o} file, as root can");
             return;
         }
-        let e = Dwell::open(path.clone(), "box".into(), Platform::Linux).err().unwrap().to_string();
+        let e = Dwell::open(path.clone(), "box".into(), Platform::Linux)
+            .err()
+            .unwrap()
+            .to_string();
         assert_eq!(e.matches("x.db").count(), 1, "names the file once: {e}");
-        assert_eq!(std::fs::metadata(&db).unwrap().permissions().mode() & 0o777, mode, "{mode:o}");
-        let command = e.split("Run ").nth(1).and_then(|rest| rest.split(", then try again").next()).unwrap();
-        let ran = std::process::Command::new("sh").arg("-c").arg(command).status().unwrap();
+        assert_eq!(
+            std::fs::metadata(&db).unwrap().permissions().mode() & 0o777,
+            mode,
+            "{mode:o}"
+        );
+        let command = e
+            .split("Run ")
+            .nth(1)
+            .and_then(|rest| rest.split(", then try again").next())
+            .unwrap();
+        let ran = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .status()
+            .unwrap();
         assert!(ran.success(), "{command}");
-        assert_eq!(std::fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o600, "{command}");
+        assert_eq!(
+            std::fs::metadata(&db).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "{command}"
+        );
         drop(Dwell::open(path.clone(), "box".into(), Platform::Linux).unwrap());
     }
 }
@@ -466,6 +587,9 @@ fn a_symlink_swapped_in_at_a_sidecar_keeps_its_target_mode() {
     }
     stop.store(true, Ordering::Relaxed);
     attacker.join().unwrap();
-    assert_eq!(std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777, 0o644);
+    assert_eq!(
+        std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
 }

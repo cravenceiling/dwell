@@ -145,7 +145,9 @@ pub enum DwellError {
     /// The database at `path` is from an early build that stored web
     /// addresses and titles. There is no migration, so the only way on is to
     /// delete it. Apps show their own "start over" steps for this one error.
-    #[error("{path} was made by an early test build of Dwell and can't be opened. Delete it, with its -wal and -shm files, to start over.")]
+    #[error(
+        "{path} was made by an early test build of Dwell and can't be opened. Delete it, with its -wal and -shm files, to start over."
+    )]
     OldDatabase { path: String },
 }
 
@@ -540,7 +542,9 @@ mod tests {
         let code = m.new_sync_code();
         {
             let store = m.inner.store();
-            store.set_meta(store::meta::SYNC_SERVER, Some(server_url)).unwrap();
+            store
+                .set_meta(store::meta::SYNC_SERVER, Some(server_url))
+                .unwrap();
             store.set_meta(store::meta::SYNC_CODE, Some(&code)).unwrap();
         }
         (dir, m)
@@ -548,7 +552,11 @@ mod tests {
 
     #[test]
     fn a_stored_server_url_is_checked_every_time_sync_runs() {
-        for refused in ["http://nas.local:8787", "http://sync.example.com", "ftp://x"] {
+        for refused in [
+            "http://nas.local:8787",
+            "http://sync.example.com",
+            "ftp://x",
+        ] {
             let (_dir, m) = seeded(refused);
             assert!(
                 matches!(m.sync_client(), Err(DwellError::InvalidArgument(_))),

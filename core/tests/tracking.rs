@@ -21,17 +21,13 @@ fn app(app_id: &str, app_name: &str) -> Activity {
 
 fn browsing(app_id: &str, url: &str) -> Activity {
     Activity {
-        web: Some(WebPage {
-            url: url.into(),
-        }),
+        web: Some(WebPage { url: url.into() }),
         ..app(app_id, "Browser")
     }
 }
 
 fn page(url: &str) -> WebPage {
-    WebPage {
-        url: url.into(),
-    }
+    WebPage { url: url.into() }
 }
 
 fn query(start_ms: i64, end_ms: i64, bucket_ms: i64) -> SummaryQuery {
@@ -205,7 +201,11 @@ fn showing(site: &str) -> Activity {
 /// to another site by itself at 60 s.
 fn idle_while_the_page_changes(m: &Dwell) {
     for at in (0..=200_000).step_by(5_000) {
-        let site = if at < 60_000 { "a.example" } else { "b.example" };
+        let site = if at < 60_000 {
+            "a.example"
+        } else {
+            "b.example"
+        };
         m.heartbeat(at, Some(showing(site))).unwrap();
     }
 }

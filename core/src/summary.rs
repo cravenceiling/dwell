@@ -4,8 +4,7 @@ use std::collections::HashMap;
 
 use crate::store::Span;
 use crate::{
-    AppUsage, DeviceInfo, DeviceUsage, DomainUsage, DwellError, Millis, Summary, SummaryQuery,
-    apps,
+    AppUsage, DeviceInfo, DeviceUsage, DomainUsage, DwellError, Millis, Summary, SummaryQuery, apps,
 };
 
 #[derive(Default)]

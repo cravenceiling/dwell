@@ -3,7 +3,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dwell_core::{Activity, Platform, Dwell};
+use dwell_core::{Activity, Dwell, Platform};
 
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
@@ -115,11 +115,18 @@ fn extension_reports_become_hints_and_other_origins_are_refused() {
     );
     // Without an Origin it is not the extension.
     assert_eq!(
-        post(None, r#"{"browser":"chrome","url":"https://evil.example/"}"#),
+        post(
+            None,
+            r#"{"browser":"chrome","url":"https://evil.example/"}"#
+        ),
         (403, None)
     );
     assert_eq!(
-        post(Some(CHROME), r#"{"browser":"chrome","url":"chrome://settings"}"#).0,
+        post(
+            Some(CHROME),
+            r#"{"browser":"chrome","url":"chrome://settings"}"#
+        )
+        .0,
         204
     );
     assert_eq!(post(Some(CHROME), "not json").0, 400);
@@ -136,7 +143,10 @@ fn extension_reports_become_hints_and_other_origins_are_refused() {
     assert_eq!(span.domain.as_deref(), Some("youtube.com"));
 
     // `url: null` is a no-page hint: the next heartbeat has no site.
-    assert_eq!(post(Some(CHROME), r#"{"browser":"chrome","url":null}"#).0, 204);
+    assert_eq!(
+        post(Some(CHROME), r#"{"browser":"chrome","url":null}"#).0,
+        204
+    );
     m.heartbeat(now_ms() + 10_000, Some(browser)).unwrap();
     let span = &m.recent_spans(1).unwrap()[0];
     assert_eq!(span.domain, None);
@@ -159,13 +169,22 @@ fn requests_for_another_host_are_refused() {
     assert_eq!(health(&format!("[::1]:{port}"), CHROME), Some(200));
     assert_eq!(health(&format!("rebind.example:{port}"), CHROME), Some(403));
     assert_eq!(health("127.0.0.1", CHROME), Some(403));
-    assert_eq!(health(&format!("127.0.0.1:{}", port + 1), CHROME), Some(403));
     assert_eq!(
-        raw(port, "GET /v1/health HTTP/1.1\r\nHost: rebind.example\r\n\r\n"),
+        health(&format!("127.0.0.1:{}", port + 1), CHROME),
         Some(403)
     );
     assert_eq!(
-        raw(port, &format!("GET /v1/health HTTP/1.1\r\nOrigin: {CHROME}\r\n\r\n")),
+        raw(
+            port,
+            "GET /v1/health HTTP/1.1\r\nHost: rebind.example\r\n\r\n"
+        ),
+        Some(403)
+    );
+    assert_eq!(
+        raw(
+            port,
+            &format!("GET /v1/health HTTP/1.1\r\nOrigin: {CHROME}\r\n\r\n")
+        ),
         Some(403)
     );
 }
@@ -245,7 +264,10 @@ fn oversized_and_chunked_bodies_are_refused() {
         Some(413)
     );
     assert_eq!(
-        raw(port, &format!("{head}Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n")),
+        raw(
+            port,
+            &format!("{head}Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+        ),
         Some(411)
     );
     let huge = format!("{head}X-Pad: {}\r\n\r\n", "a".repeat(20_000));
@@ -332,14 +354,22 @@ fn malformed_heads_are_refused() {
     let post = |headers: &str| {
         raw(
             port,
-            &format!("POST /v1/web HTTP/1.1\r\n{host}{origin}{headers}\r\n{{\"browser\":\"chrome\",\"url\":null}}"),
+            &format!(
+                "POST /v1/web HTTP/1.1\r\n{host}{origin}{headers}\r\n{{\"browser\":\"chrome\",\"url\":null}}"
+            ),
         )
     };
     assert_eq!(get(&format!("{host}{origin}")), Some(200));
 
     // A bare LF or CR would carry a header of its own into the allowed origin.
-    assert_eq!(get(&format!("{host}Origin: {CHROME}\nX-Injected: 1\r\n")), Some(400));
-    assert_eq!(get(&format!("{host}Origin: {CHROME}\rX-Injected: 1\r\n")), Some(400));
+    assert_eq!(
+        get(&format!("{host}Origin: {CHROME}\nX-Injected: 1\r\n")),
+        Some(400)
+    );
+    assert_eq!(
+        get(&format!("{host}Origin: {CHROME}\rX-Injected: 1\r\n")),
+        Some(400)
+    );
     assert_eq!(get(&format!("{host}{origin}X-Bell: \u{7}\r\n")), Some(400));
     assert_eq!(get(&format!("{host}{origin}X-Tab: a\tb\r\n")), Some(200));
     // Folded and nameless headers.
@@ -347,20 +377,43 @@ fn malformed_heads_are_refused() {
     assert_eq!(get(&format!("{host}{origin}: 1\r\n")), Some(400));
 
     // Duplicates are ambiguous, whichever one comes last.
-    assert_eq!(get(&format!("{host}Host: rebind.example:{port}\r\n{origin}")), Some(400));
-    assert_eq!(get(&format!("Host: rebind.example:{port}\r\n{host}{origin}")), Some(400));
-    assert_eq!(get(&format!("{host}{origin}Origin: https://evil.example\r\n")), Some(400));
-    assert_eq!(post("Content-Length: 31\r\nContent-Length: 31\r\n"), Some(400));
+    assert_eq!(
+        get(&format!("{host}Host: rebind.example:{port}\r\n{origin}")),
+        Some(400)
+    );
+    assert_eq!(
+        get(&format!("Host: rebind.example:{port}\r\n{host}{origin}")),
+        Some(400)
+    );
+    assert_eq!(
+        get(&format!("{host}{origin}Origin: https://evil.example\r\n")),
+        Some(400)
+    );
+    assert_eq!(
+        post("Content-Length: 31\r\nContent-Length: 31\r\n"),
+        Some(400)
+    );
 
     // Content-Length is digits only, judged by its value.
     assert_eq!(post("Content-Length: 31\r\n"), Some(204));
     assert_eq!(post("Content-Length: 0000000000031\r\n"), Some(204));
-    assert_eq!(get(&format!("{host}{origin}Content-Length: 0000000000\r\n")), Some(200));
+    assert_eq!(
+        get(&format!("{host}{origin}Content-Length: 0000000000\r\n")),
+        Some(200)
+    );
     for huge in ["65537", "1000000000", "99999999999999999999999999999"] {
-        assert_eq!(post(&format!("Content-Length: {huge}\r\n")), Some(413), "{huge}");
+        assert_eq!(
+            post(&format!("Content-Length: {huge}\r\n")),
+            Some(413),
+            "{huge}"
+        );
     }
     for bad in ["+31", "-1", "0x1f", "31 31", "", "3_1"] {
-        assert_eq!(post(&format!("Content-Length: {bad}\r\n")), Some(400), "{bad:?}");
+        assert_eq!(
+            post(&format!("Content-Length: {bad}\r\n")),
+            Some(400),
+            "{bad:?}"
+        );
     }
 }
 
@@ -371,7 +424,9 @@ fn a_head_just_over_the_limit_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (_m, port) = listening(&dir, "box");
     let head = |len: usize| {
-        let start = format!("GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {CHROME}\r\nX-Pad: ");
+        let start = format!(
+            "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {CHROME}\r\nX-Pad: "
+        );
         let pad = len - start.len() - "\r\n\r\n".len();
         format!("{start}{}\r\n\r\n", "a".repeat(pad))
     };

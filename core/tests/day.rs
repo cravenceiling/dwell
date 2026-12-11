@@ -1,4 +1,4 @@
-use dwell_core::{DayQuery, ItemKind, Platform, Dwell};
+use dwell_core::{DayQuery, Dwell, ItemKind, Platform};
 
 fn read(
     rows: &[(&str, i64, i64, &str, Option<&str>)],

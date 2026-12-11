@@ -92,10 +92,13 @@ fn forward(agent: &ureq::Agent, shared: &Proxy, upstream: &str, mut request: tin
         .unwrap();
     if !is_push && shared.poison_next_pull.swap(false, Ordering::SeqCst) {
         let mut page: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        page["batches"].as_array_mut().unwrap().push(serde_json::json!({
-            "cursor": i64::MAX, "device_id": "bogus",
-            "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "ciphertext": "AAAA",
-        }));
+        page["batches"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "cursor": i64::MAX, "device_id": "bogus",
+                "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "ciphertext": "AAAA",
+            }));
         page["head"] = i64::MAX.into();
         body = serde_json::to_vec(&page).unwrap();
     }
@@ -124,9 +127,7 @@ fn chrome(app_id: &str, url: Option<&str>) -> Activity {
     Activity {
         app_id: app_id.into(),
         app_name: "Google Chrome".into(),
-        web: url.map(|u| WebPage {
-            url: u.into(),
-        }),
+        web: url.map(|u| WebPage { url: u.into() }),
     }
 }
 
@@ -318,7 +319,11 @@ fn a_cut_across_spans_split_while_idle_reaches_other_devices() {
     join(&server, &mac.new_sync_code(), &[&mac, &phone]);
     // No input after 20 s. The page moves on to another site by itself at 60 s.
     for at in (0..=200_000).step_by(5_000) {
-        let url = if at < 60_000 { "https://a.example/" } else { "https://b.example/" };
+        let url = if at < 60_000 {
+            "https://a.example/"
+        } else {
+            "https://b.example/"
+        };
         mac.heartbeat(at, Some(chrome("com.google.Chrome", Some(url))))
             .unwrap();
     }
@@ -520,14 +525,8 @@ fn reingested_intervals_replace_their_old_pieces_on_every_device() {
     join(&server, &code, &[&phone, &mac]);
     let id = phone.device().id;
     let hint = |m: &Dwell, at: i64, url: &str| {
-        m.web_hint(
-            at,
-            "com.android.chrome".into(),
-            WebPage {
-                url: url.into(),
-            },
-        )
-        .unwrap()
+        m.web_hint(at, "com.android.chrome".into(), WebPage { url: url.into() })
+            .unwrap()
     };
 
     hint(&phone, 20_000, "youtube.com/");

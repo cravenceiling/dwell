@@ -466,13 +466,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn add_hint(
-        &self,
-        at_ms: Millis,
-        browser: &str,
-        known: bool,
-        domain: &str,
-    ) -> Result<()> {
+    pub fn add_hint(&self, at_ms: Millis, browser: &str, known: bool, domain: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO web_hints (at_ms, browser, known_browser, domain) VALUES (?1, ?2, ?3, ?4)",
             params![at_ms, browser, known, domain],
@@ -545,7 +539,9 @@ fn make_private(path: &str, create: bool) -> std::io::Result<std::path::PathBuf>
         return Ok(path.into());
     }
     if path.to_ascii_lowercase().starts_with("file:") {
-        return Err(std::io::Error::other("file: URIs are not supported, pass a plain path"));
+        return Err(std::io::Error::other(
+            "file: URIs are not supported, pass a plain path",
+        ));
     }
     #[cfg(unix)]
     {
@@ -577,7 +573,10 @@ struct Unreadable(std::path::PathBuf);
 impl std::fmt::Display for Unreadable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let quoted = self.0.to_string_lossy().replace('\'', "'\\''");
-        write!(f, "Dwell can't read one of its database files. Run chmod 600 '{quoted}', then try again.")
+        write!(
+            f,
+            "Dwell can't read one of its database files. Run chmod 600 '{quoted}', then try again."
+        )
     }
 }
 
@@ -608,7 +607,10 @@ fn protect(file: &std::path::Path, create: bool) -> std::io::Result<()> {
             return Err(symlink());
         }
         if !seen.is_file() {
-            return Err(std::io::Error::other(format!("{} is not a file", path.display())));
+            return Err(std::io::Error::other(format!(
+                "{} is not a file",
+                path.display()
+            )));
         }
         // A file of ours with no read bit, such as 0200, is not changed by
         // path: chmod follows a symlink swapped in after the check above.
@@ -647,7 +649,12 @@ fn protect(file: &std::path::Path, create: bool) -> std::io::Result<()> {
             }
         }
         // O_EXCL creates the file itself, and never through a symlink.
-        match OpenOptions::new().write(true).create_new(true).mode(0o600).open(file) {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(file)
+        {
             Ok(_) => {}
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
@@ -749,7 +756,9 @@ fn migrate(conn: &mut Connection, path: &str) -> Result<()> {
         |r| r.get(0),
     )?;
     if early > 0 {
-        return Err(DwellError::OldDatabase { path: path.to_owned() });
+        return Err(DwellError::OldDatabase {
+            path: path.to_owned(),
+        });
     }
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let version = version as usize;

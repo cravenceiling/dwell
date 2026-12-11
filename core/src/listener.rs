@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Inner, DwellError, WebPage, now_ms};
+use crate::{DwellError, Inner, WebPage, now_ms};
 
 /// Connections served at once. Each runs on its own thread. Past this, a new
 /// connection gets 503 before anything of it is read.
@@ -109,7 +109,9 @@ fn read_until(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Resu
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
         .ok_or(Refused::Gone)?;
-    stream.set_read_timeout(Some(left)).map_err(|_| Refused::Gone)?;
+    stream
+        .set_read_timeout(Some(left))
+        .map_err(|_| Refused::Gone)?;
     loop {
         match stream.read(buf) {
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,

@@ -255,7 +255,9 @@ pub struct Page {
 pub fn check_server_url(server_url: &str) -> Result<String> {
     let invalid = |why: String| Err(DwellError::InvalidArgument(why));
     let Ok(mut parsed) = url::Url::parse(server_url) else {
-        return invalid(format!("{server_url} is not a URL. It should look like https://sync.example.com."));
+        return invalid(format!(
+            "{server_url} is not a URL. It should look like https://sync.example.com."
+        ));
     };
     let host = match parsed.host() {
         Some(host) if matches!(parsed.scheme(), "http" | "https") => host.to_owned(),
@@ -700,7 +702,10 @@ mod tests {
         );
         // Plain http to localhost never asks a resolver.
         for localhost in ["http://localhost:8787", "http://LOCALHOST.:8787/"] {
-            assert_eq!(check_server_url(localhost).unwrap(), "http://127.0.0.1:8787");
+            assert_eq!(
+                check_server_url(localhost).unwrap(),
+                "http://127.0.0.1:8787"
+            );
         }
         assert_eq!(
             check_server_url("https://localhost:8787").unwrap(),
@@ -738,7 +743,9 @@ mod tests {
     /// it to another device holding the code.
     fn pushed_plaintexts(server: &str, code: &str) -> Vec<String> {
         let keys = Keys::derive(code).unwrap();
-        let page = Client::new(server, Keys::derive(code).unwrap()).pull(0).unwrap();
+        let page = Client::new(server, Keys::derive(code).unwrap())
+            .pull(0)
+            .unwrap();
         page.batches
             .iter()
             .map(|item| {
@@ -777,7 +784,8 @@ mod tests {
         a.heartbeat(5_000, Some(chrome("com.google.Chrome", Some(page()))))
             .unwrap();
         a.flush(5_000).unwrap();
-        a.web_hint(10_000, "com.android.chrome".into(), page()).unwrap();
+        a.web_hint(10_000, "com.android.chrome".into(), page())
+            .unwrap();
         a.record_interval(10_000, 20_000, chrome("com.android.chrome", None))
             .unwrap();
         assert_eq!(a.sync_now().unwrap().pushed_spans, 2);
@@ -786,7 +794,13 @@ mod tests {
         assert_eq!(plaintexts.len(), 1);
         for text in &plaintexts {
             assert!(text.contains("\"domain\":\"example.com\""), "{text}");
-            for secret in ["secret-path", "secret-query", "secret-fragment", "title", "url"] {
+            for secret in [
+                "secret-path",
+                "secret-query",
+                "secret-fragment",
+                "title",
+                "url",
+            ] {
                 assert!(!text.contains(secret), "{secret} in {text}");
             }
             let batch: serde_json::Value = serde_json::from_str(text).unwrap();
@@ -796,7 +810,13 @@ mod tests {
                 assert_eq!(
                     keys,
                     [
-                        "app_id", "app_name", "device_id", "domain", "end_ms", "id", "rev",
+                        "app_id",
+                        "app_name",
+                        "device_id",
+                        "domain",
+                        "end_ms",
+                        "id",
+                        "rev",
                         "start_ms"
                     ]
                 );
@@ -837,7 +857,10 @@ mod tests {
         let client = Client::new(&server, Keys::derive(&code).unwrap());
         for result in [client.pull(0).map(|_| ()), client.push(&batch("d1"))] {
             match result {
-                Err(DwellError::Server { status: 302, message }) => {
+                Err(DwellError::Server {
+                    status: 302,
+                    message,
+                }) => {
                     assert!(message.contains("does not follow redirects"), "{message}")
                 }
                 other => panic!("expected the 302 as an error, got {:?}", other.err()),

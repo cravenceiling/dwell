@@ -78,9 +78,32 @@ pub fn normalize_domain(raw: &str) -> Option<String> {
 /// Schemes that never name a web page. One of these before a colon wins over
 /// reading the input as `host:port`.
 const NOT_WEB: &[&str] = &[
-    "about", "blob", "brave", "chrome", "chrome-extension", "content", "data", "edge",
-    "file", "filesystem", "ftp", "geo", "intent", "javascript", "magnet", "mailto", "market",
-    "moz-extension", "opera", "sms", "ssh", "tel", "view-source", "vivaldi", "ws", "wss",
+    "about",
+    "blob",
+    "brave",
+    "chrome",
+    "chrome-extension",
+    "content",
+    "data",
+    "edge",
+    "file",
+    "filesystem",
+    "ftp",
+    "geo",
+    "intent",
+    "javascript",
+    "magnet",
+    "mailto",
+    "market",
+    "moz-extension",
+    "opera",
+    "sms",
+    "ssh",
+    "tel",
+    "view-source",
+    "vivaldi",
+    "ws",
+    "wss",
 ];
 
 /// The text before the first colon, when it has the shape of a scheme.
@@ -123,7 +146,9 @@ fn is_schemeless_page(raw: &str) -> bool {
         || (name.contains('.')
             && name.split('.').all(|label| {
                 !label.is_empty()
-                    && label.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+                    && label
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
             }))
 }
 
@@ -303,27 +328,55 @@ mod tests {
             assert_eq!(normalize_domain(raw), None, "{raw}");
         }
         // host:port and bracketed IPv6 still read as schemeless pages.
-        assert_eq!(normalize_domain("localhost:8080").as_deref(), Some("localhost"));
+        assert_eq!(
+            normalize_domain("localhost:8080").as_deref(),
+            Some("localhost")
+        );
         assert_eq!(
             normalize_domain("example.com:8080/path?q=1").as_deref(),
             Some("example.com")
         );
         assert_eq!(normalize_domain("[::1]:8080/x").as_deref(), Some("[::1]"));
-        assert_eq!(normalize_domain("192.168.1.2:80").as_deref(), Some("192.168.1.2"));
-        assert_eq!(normalize_domain("HTTPS://Example.com/").as_deref(), Some("example.com"));
-        assert_eq!(normalize_domain("http:example.com").as_deref(), Some("example.com"));
+        assert_eq!(
+            normalize_domain("192.168.1.2:80").as_deref(),
+            Some("192.168.1.2")
+        );
+        assert_eq!(
+            normalize_domain("HTTPS://Example.com/").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            normalize_domain("http:example.com").as_deref(),
+            Some("example.com")
+        );
         // A recognized scheme wins over reading `scheme:digits` as host:port.
-        for raw in ["mailto:12345", "tel:12345", "data:12345", "file:12345", "javascript:0/x", "about:0"] {
+        for raw in [
+            "mailto:12345",
+            "tel:12345",
+            "data:12345",
+            "file:12345",
+            "javascript:0/x",
+            "about:0",
+        ] {
             assert_eq!(normalize_domain(raw), None, "{raw}");
         }
         // http: input is a URL, read as a browser reads it, never the domain `http`.
         assert_eq!(normalize_domain("http:12345").as_deref(), Some("0.0.48.57"));
-        assert_eq!(normalize_domain("https:12345").as_deref(), Some("0.0.48.57"));
+        assert_eq!(
+            normalize_domain("https:12345").as_deref(),
+            Some("0.0.48.57")
+        );
         // The schemeless form: a port may have leading zeros.
-        assert_eq!(normalize_domain("example.com:000080").as_deref(), Some("example.com"));
+        assert_eq!(
+            normalize_domain("example.com:000080").as_deref(),
+            Some("example.com")
+        );
         assert_eq!(normalize_domain("[::1]").as_deref(), Some("[::1]"));
         assert_eq!(normalize_domain("10.0.0.2/x").as_deref(), Some("10.0.0.2"));
-        assert_eq!(normalize_domain("bücher.example/").as_deref(), Some("xn--bcher-kva.example"));
+        assert_eq!(
+            normalize_domain("bücher.example/").as_deref(),
+            Some("xn--bcher-kva.example")
+        );
         // Anything else without a scheme is no page: a search term, a single
         // label, user info, an empty or odd port, an unbracketed IPv6 address.
         for raw in [
