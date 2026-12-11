@@ -97,13 +97,9 @@ pub struct Loaded {
 pub enum Drill {
     Day,
     Device(String),
+    /// A browser's websites. Other items have nothing to drill into.
     Item {
         device: String,
-        key: String,
-    },
-    Site {
-        device: String,
-        browser: String,
         key: String,
     },
 }
@@ -352,25 +348,14 @@ impl Dash {
         let device = |id: &str| detail.devices.iter().find(|d| d.device.id == id);
         self.drill = match std::mem::replace(&mut self.drill, Drill::Day) {
             Drill::Device(d) if device(&d).is_some() => Drill::Device(d),
-            Drill::Site {
-                device: d,
-                browser,
-                key,
-            } => match device(&d) {
-                Some(v) if day::item(v, &format!("{browser}/{key}")).is_some() => Drill::Site {
-                    device: d,
-                    browser,
-                    key,
-                },
-                Some(v) if day::item(v, &browser).is_some() => Drill::Item {
-                    device: d,
-                    key: browser,
-                },
-                Some(_) => Drill::Device(d),
-                None => Drill::Day,
-            },
             Drill::Item { device: d, key } => match device(&d) {
-                Some(v) if v.items.iter().any(|i| i.key == key) => Drill::Item { device: d, key },
+                Some(v)
+                    if v.items
+                        .iter()
+                        .any(|i| i.key == key && !i.children.is_empty()) =>
+                {
+                    Drill::Item { device: d, key }
+                }
                 Some(_) => Drill::Device(d),
                 None => Drill::Day,
             },
@@ -532,17 +517,6 @@ impl Dash {
         let (drill, focus) = match &self.drill {
             Drill::Day => return false,
             Drill::Device(d) => (Drill::Day, format!("hdr-{d}")),
-            Drill::Site {
-                device,
-                browser,
-                key,
-            } => (
-                Drill::Item {
-                    device: device.clone(),
-                    key: browser.clone(),
-                },
-                format!("tile-{device}/{browser}/{key}"),
-            ),
             Drill::Item { device, key } => (
                 Drill::Device(device.clone()),
                 format!("tile-{device}/{key}"),

@@ -72,21 +72,6 @@ pub fn browser(s: &mut Dash) {
         key: "app:chrome".into(),
     };
 }
-pub fn site(s: &mut Dash) {
-    demo_day(s);
-    s.drill = Drill::Site {
-        device: MAC.into(),
-        browser: "app:chrome".into(),
-        key: "site:youtube.com".into(),
-    };
-}
-pub fn sessions(s: &mut Dash) {
-    demo_day(s);
-    s.drill = Drill::Item {
-        device: MAC.into(),
-        key: "app:com.apple.dt.Xcode".into(),
-    };
-}
 pub fn empty(s: &mut Dash) {
     s.selected = date(2026, 10, 12);
     s.load_now();

@@ -150,7 +150,7 @@ The headline counts overlapping screens once; each device shows its own total. D
 
 Use the header arrows or Cmd/Ctrl+Left and Right to change days. Next stops at today. A dashboard showing today follows midnight; a past day stays selected. The comparison needs at least two of the previous four matching weekdays with data. Today compares only up to the current local time.
 
-Click a device label or tile to drill into sessions. Breadcrumbs and Escape go back. Tab and arrows move focus; Return and Space activate tiles. Hover shows sessions after 300 ms, with immediate changes between tiles. Items below 0.3% of the day total share an Other tile.
+Click a device label to show only that device, and a browser tile to show its websites. Clicking any other tile pins its card with the day's sessions; clicking again closes it. Breadcrumbs and Escape go back. Tab and arrows move focus; Return and Space activate tiles. Hover shows sessions after 300 ms, with immediate changes between tiles. Items below 0.3% of the day total share an Other tile.
 
 Appearance and reduced motion follow the system. App colours come from installed icons; sites and missing icons use stable colours. No favicons are fetched. Labels appear only when the whole text fits.
 

@@ -140,14 +140,13 @@ pub fn view(s: &Dash, cx: &mut Cx<Dash>) -> El {
     let measure: Measure = &measure;
     let day_loaded = s.loaded().filter(|_| s.mode == Mode::Day);
     let layout = day_loaded.map_or_else(MapLayout::default, |l| {
-        cells::layout_in_timezone(
+        cells::layout(
             &l.detail,
             &s.drill,
             &l.palette,
             [map_w, map_h],
             dark,
             measure,
-            &s.shared.tz,
         )
     });
     let mut layer = Vec::new();
@@ -469,44 +468,28 @@ fn focus<'a>(s: &Dash, l: &'a Loaded) -> Focus<'a> {
             },
             None => day_focus(Vec::new()),
         },
-        Drill::Item { device: id, key }
-        | Drill::Site {
-            device: id,
-            browser: key,
-            ..
-        } => match device(id).and_then(|v| day::item(v, key).map(|i| (v, i))) {
-            Some((v, browser)) => {
-                let mut crumbs = vec![
-                    ("crumb-day", "All devices".into(), Some(Drill::Day)),
-                    (
-                        "crumb-device",
-                        v.device.name.clone(),
-                        Some(Drill::Device(id.clone())),
-                    ),
-                    ("crumb-item", browser.name.clone(), None),
-                ];
-                let item = if let Drill::Site { key: site, .. } = &s.drill {
-                    crumbs[2].2 = Some(Drill::Item {
-                        device: id.clone(),
-                        key: key.clone(),
-                    });
-                    let Some(site) = browser.children.iter().find(|i| i.key == *site) else {
-                        return day_focus(Vec::new());
-                    };
-                    crumbs.push(("crumb-site", site.name.clone(), None));
-                    site
-                } else {
-                    browser
-                };
-                Focus {
-                    total_ms: item.total_ms,
-                    sentence: stats::item_sentence(item, &v.device.name, d.end_ms, tz),
-                    crumbs,
-                    loaded: l,
+        Drill::Item { device: id, key } => {
+            match device(id).and_then(|v| day::item(v, key).map(|i| (v, i))) {
+                Some((v, item)) => {
+                    let crumbs = vec![
+                        ("crumb-day", "All devices".into(), Some(Drill::Day)),
+                        (
+                            "crumb-device",
+                            v.device.name.clone(),
+                            Some(Drill::Device(id.clone())),
+                        ),
+                        ("crumb-item", item.name.clone(), None),
+                    ];
+                    Focus {
+                        total_ms: item.total_ms,
+                        sentence: stats::item_sentence(item, &v.device.name, d.end_ms, tz),
+                        crumbs,
+                        loaded: l,
+                    }
                 }
+                None => day_focus(Vec::new()),
             }
-            None => day_focus(Vec::new()),
-        },
+        }
     }
 }
 

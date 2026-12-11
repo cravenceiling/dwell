@@ -112,10 +112,6 @@ impl Palette {
     pub fn fill(&self, key: &str, dark: bool) -> Rgb {
         self.style(key, dark).base
     }
-
-    pub fn session_style(&self, key: &str, index: usize, dark: bool) -> TileStyle {
-        TileStyle::from_base(session_fill(self.fill(key, dark), index).lch(), dark)
-    }
 }
 
 pub fn page(dark: bool) -> Rgb {
@@ -203,19 +199,6 @@ pub fn candidates(seed: Lch) -> Vec<Lch> {
     out.extend(alt(order[1]));
     out.extend(alt(order[2]));
     out
-}
-
-/// Preserve chronological lightness variations while keeping the label readable.
-pub fn session_fill(base: Rgb, i: usize) -> Rgb {
-    let mut color = base.lch();
-    color.l = (color.l + [0., -0.06, 0.04, -0.1, -0.02][i % 5]).clamp(0.3, 0.9);
-    let ink = base.ink();
-    loop {
-        if color.rgb().contrast(ink) >= 4.6 {
-            return color.rgb();
-        }
-        color.l += if ink == Rgb::WHITE { -0.01 } else { 0.01 };
-    }
 }
 
 /// Non-hovered tiles keep their hue but switch to the page's ink at a shared depth.
@@ -361,22 +344,19 @@ mod tests {
     }
 
     #[test]
-    fn all_labels_pass_at_rest_and_dimmed_including_session_variants() {
+    fn all_labels_pass_at_rest_and_dimmed() {
         for hue in (0..360).step_by(3) {
-            for candidate in candidates(lch(0.6, 0.2, f64::from(hue))) {
+            for base in candidates(lch(0.6, 0.2, f64::from(hue))) {
                 for dark in [true, false] {
-                    for index in 0..5 {
-                        let base = session_fill(candidate.rgb(), index).lch();
-                        let style = TileStyle::from_base(base, dark);
-                        assert!(
-                            style.base.contrast(style.ink) >= 4.6 - 1e-6,
-                            "hue {hue}, session {index}, {base:?}"
-                        );
-                        assert!(
-                            style.dim_fill.contrast(style.dim_ink) >= 10.9,
-                            "hue {hue}, dark {dark}, session {index}"
-                        );
-                    }
+                    let style = TileStyle::from_base(base, dark);
+                    assert!(
+                        style.base.contrast(style.ink) >= 4.6 - 1e-6,
+                        "hue {hue}, {base:?}"
+                    );
+                    assert!(
+                        style.dim_fill.contrast(style.dim_ink) >= 10.9,
+                        "hue {hue}, dark {dark}"
+                    );
                 }
             }
         }

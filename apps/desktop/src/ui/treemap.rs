@@ -52,18 +52,14 @@ pub fn look(cell: &Cell, dimmed: bool) -> Look {
 /// The palette key a cell is painted with.
 pub fn palette_key(cell: &Cell) -> &str {
     match &cell.kind {
-        CellKind::Item { key, .. } | CellKind::Session { key, .. } => {
-            key.rsplit('/').next().unwrap()
-        }
+        CellKind::Item { key, .. } => key.rsplit('/').next().unwrap(),
         CellKind::Other { .. } => "other",
     }
 }
 
 pub fn device_of(cell: &Cell) -> &str {
     match &cell.kind {
-        CellKind::Item { device, .. }
-        | CellKind::Session { device, .. }
-        | CellKind::Other { device, .. } => device,
+        CellKind::Item { device, .. } | CellKind::Other { device, .. } => device,
     }
 }
 
@@ -99,33 +95,27 @@ fn activate(d: &mut Dash, key: &str, tx: &mut Tx) {
     let Some(id) = key.strip_prefix("tile-") else {
         return;
     };
-    if id.ends_with("/other") {
-        if d.popover.as_deref() == Some(id) {
-            d.popover = None;
-        } else {
-            d.popover_open(id.to_owned(), tx);
-        }
-    } else if let Some((device, key)) = id.split_once('/') {
-        let exists = d
-            .loaded()
-            .and_then(|l| l.detail.devices.iter().find(|v| v.device.id == device))
-            .and_then(|v| day::item(v, key))
-            .is_some();
-        if !exists {
-            return;
-        }
-        let drill = match key.split_once('/') {
-            Some((browser, key)) => Drill::Site {
-                device: device.into(),
-                browser: browser.into(),
-                key: key.into(),
-            },
-            None => Drill::Item {
+    let Some((device, key)) = id.split_once('/') else {
+        return;
+    };
+    let browser = d
+        .loaded()
+        .and_then(|l| l.detail.devices.iter().find(|v| v.device.id == device))
+        .and_then(|v| day::item(v, key))
+        .is_some_and(|i| !i.children.is_empty());
+    if browser {
+        d.drill_to(
+            Drill::Item {
                 device: device.into(),
                 key: key.into(),
             },
-        };
-        d.drill_to(drill, tx);
+            tx,
+        );
+    } else if d.popover.as_deref() == Some(id) {
+        d.popover = None;
+    } else {
+        // Other, a website or an app without websites: pressing toggles its card.
+        d.popover_open(id.to_owned(), tx);
     }
 }
 
@@ -134,11 +124,6 @@ fn page_key(drill: &Drill) -> String {
         Drill::Day => "page-day".into(),
         Drill::Device(d) => format!("page-dev-{d}"),
         Drill::Item { device, key } => format!("page-item-{device}/{key}"),
-        Drill::Site {
-            device,
-            browser,
-            key,
-        } => format!("page-site-{device}/{browser}/{key}"),
     }
 }
 
@@ -157,10 +142,6 @@ fn tile(s: &Dash, cell: &Cell, selected: bool, dark: bool) -> El {
     let name = cell.name.clone();
     let key = tile_key(&cell.id);
     let (label, description) = match &cell.kind {
-        CellKind::Session { .. } => (
-            format!("{name}, {}", day::accessible_duration(cell.total_ms)),
-            "Session",
-        ),
         CellKind::Other { .. } => (
             format!("Other, {}", day::accessible_duration(cell.total_ms)),
             "Shows hidden items",
@@ -174,7 +155,7 @@ fn tile(s: &Dash, cell: &Cell, selected: bool, dark: bool) -> El {
             {
                 "Opens websites"
             } else {
-                "Opens sessions"
+                "Shows sessions"
             },
         ),
     };
@@ -205,9 +186,7 @@ fn tile(s: &Dash, cell: &Cell, selected: bool, dark: bool) -> El {
                 d.hover_leave(change_id.clone(), tx);
             }
         });
-    if !matches!(cell.kind, CellKind::Session { .. }) {
-        t = t.on_press_tx(move |d: &mut Dash, tx| activate(d, &press_key, tx));
-    }
+    t = t.on_press_tx(move |d: &mut Dash, tx| activate(d, &press_key, tx));
     t = paint(t, look, cell.radius, hovered, dimmed, dark).focus_ring(2.0, -4.0, ink);
     let dur = duration(cell.total_ms);
     match cell.label {
@@ -371,13 +350,7 @@ pub fn popover(s: &Dash, layout: &MapLayout, map_w: f32, dark: bool) -> Option<E
             })
             .collect(),
     };
-    // A session tile's own name is its clock span; the card is titled by its item.
-    let name = match &cell.kind {
-        CellKind::Session { key, .. } => device
-            .and_then(|d| day::item(d, key))
-            .map_or(cell.name.as_str(), |i| i.name.as_str()),
-        _ => cell.name.as_str(),
-    };
+    let name = cell.name.as_str();
     let device = device.map_or("", |d| d.device.name.as_str());
     let title = match cell.kind {
         CellKind::Other { .. } => "Other items".to_string(),

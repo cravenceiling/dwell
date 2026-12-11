@@ -30,12 +30,9 @@ pub fn strip(
         .flat_map(|d| {
             d.items.iter().flat_map(move |i| {
                 let nested = match drill {
-                    Drill::Item { device, key }
-                    | Drill::Site {
-                        device,
-                        browser: key,
-                        ..
-                    } => device == &d.device.id && key == &i.key && !i.children.is_empty(),
+                    Drill::Item { device, key } => {
+                        device == &d.device.id && key == &i.key && !i.children.is_empty()
+                    }
                     _ => false,
                 };
                 let items = if nested {
@@ -58,11 +55,6 @@ pub fn strip(
             Drill::Day => true,
             Drill::Device(d) => d == device,
             Drill::Item { device: d, key: k } => d == device && k == app,
-            Drill::Site {
-                device: d,
-                browser,
-                key: k,
-            } => d == device && browser == app && k == key,
         };
         let bright =
             in_scope && hot.is_none_or(|c| device_of(c) == device && c.sessions.contains(s));

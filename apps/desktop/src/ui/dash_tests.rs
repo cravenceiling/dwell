@@ -158,15 +158,7 @@ fn tiles_sit_where_the_layout_puts_them() {
         let [mx, my, mw, mh] = target(&rt, "map");
         let l = rt.state.loaded().unwrap();
         let m: Measure = &measure;
-        let layout = cells::layout_in_timezone(
-            &l.detail,
-            &Drill::Day,
-            &l.palette,
-            [mw, mh],
-            true,
-            m,
-            &new_york(),
-        );
+        let layout = cells::layout(&l.detail, &Drill::Day, &l.palette, [mw, mh], true, m);
         let positive: Vec<_> = layout
             .cells
             .iter()
@@ -197,7 +189,7 @@ fn tiles_sit_where_the_layout_puts_them() {
 }
 
 #[test]
-fn pressing_the_first_tile_drills_and_focuses_its_first_session() {
+fn pressing_an_app_without_websites_toggles_its_card_in_place() {
     let mut rt = runtime((1280.0, 800.0));
     let first = rt
         .elements()
@@ -208,30 +200,23 @@ fn pressing_the_first_tile_drills_and_focuses_its_first_session() {
     assert!(
         rt.accessibility_json()
             .to_string()
-            .contains("Opens sessions")
+            .contains("Shows sessions")
     );
     tab_to(&mut rt, &format!("tile-{XCODE}"));
     key(&mut rt, Key::Text(" ".into()), false);
-    assert_eq!(
-        rt.state.drill,
-        Drill::Item {
-            device: MAC.into(),
-            key: "app:com.apple.dt.Xcode".into()
-        }
-    );
-    assert_eq!(focused(&rt), Some(format!("tile-{XCODE}/0")));
-    key(&mut rt, Key::Escape, false);
-    assert_eq!(rt.state.drill, Drill::Device(MAC.into()));
-    assert_eq!(
-        focused(&rt),
-        Some(format!("tile-{XCODE}")),
-        "a pop focuses the tile it came from"
-    );
+    assert_eq!(rt.state.drill, Drill::Day);
+    assert_eq!(rt.state.popover.as_deref(), Some(XCODE));
+    key(&mut rt, Key::Text(" ".into()), false);
+    assert_eq!(rt.state.popover, None, "a second press closes the card");
     key(&mut rt, Key::Enter, false);
-    assert!(
-        matches!(rt.state.drill, Drill::Item { .. }),
+    assert_eq!(
+        rt.state.popover.as_deref(),
+        Some(XCODE),
         "Return presses the focused tile"
     );
+    key(&mut rt, Key::Escape, false);
+    assert_eq!(rt.state.popover, None);
+    assert_eq!(rt.state.drill, Drill::Day);
 }
 
 #[test]
@@ -265,46 +250,20 @@ fn browser_sites_drill_and_back_restore_the_tile_and_breadcrumbs() {
     assert_eq!(headline(&rt), "1h 40m");
     press(&mut rt, &format!("tile-{GITHUB}"));
     assert_eq!(
-        rt.state.drill,
-        Drill::Site {
-            device: MAC.into(),
-            browser: "app:chrome".into(),
-            key: "site:github.com".into()
-        }
+        rt.state.popover.as_deref(),
+        Some(GITHUB),
+        "a website shows its card"
     );
-    assert_eq!(headline(&rt), "55m");
-    assert_eq!(
-        tile_keys(&rt),
-        [format!("tile-{GITHUB}/0"), format!("tile-{GITHUB}/1")]
-    );
+    assert_eq!(headline(&rt), "1h 40m");
     let crumbs: Vec<_> = rt
         .elements()
         .into_iter()
         .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("crumb-")))
         .filter_map(|e| e.text)
         .collect();
-    assert_eq!(
-        crumbs,
-        ["All devices", "MacBook Pro", "Chrome", "github.com"]
-    );
-    key(&mut rt, Key::Enter, false);
-    assert!(
-        matches!(rt.state.drill, Drill::Site { .. }),
-        "Return on a session stays in place"
-    );
+    assert_eq!(crumbs, ["All devices", "MacBook Pro", "Chrome"]);
     key(&mut rt, Key::Escape, false);
-    assert_eq!(
-        rt.state.drill,
-        Drill::Item {
-            device: MAC.into(),
-            key: "app:chrome".into()
-        }
-    );
-    assert_eq!(focused(&rt), Some(format!("tile-{GITHUB}")));
-    press(&mut rt, &format!("tile-{CHROME}/site:"));
-    assert_eq!(headline(&rt), "5m");
-    assert!(matches!(&rt.state.drill, Drill::Site { key, .. } if key == "site:"));
-    press(&mut rt, "crumb-item");
+    assert_eq!(rt.state.popover, None);
     assert_eq!(
         rt.state.drill,
         Drill::Item {
@@ -318,10 +277,9 @@ fn browser_sites_drill_and_back_restore_the_tile_and_breadcrumbs() {
 }
 
 #[test]
-fn a_site_reload_falls_back_through_browser_device_and_day() {
+fn a_browser_reload_falls_back_through_device_and_day() {
     let mut rt = runtime((1280.0, 800.0));
     press(&mut rt, &format!("tile-{CHROME}"));
-    press(&mut rt, &format!("tile-{GITHUB}"));
     reload(&mut rt, |d| {
         d.devices[0]
             .items
@@ -329,19 +287,13 @@ fn a_site_reload_falls_back_through_browser_device_and_day() {
             .find(|i| i.key == "app:chrome")
             .unwrap()
             .children
-            .retain(|i| i.key != "site:github.com")
+            .clear()
     });
     assert_eq!(
         rt.state.drill,
-        Drill::Item {
-            device: MAC.into(),
-            key: "app:chrome".into()
-        }
+        Drill::Device(MAC.into()),
+        "a browser with no websites left has nothing to drill into"
     );
-    reload(&mut rt, |d| {
-        d.devices[0].items.retain(|i| i.key != "app:chrome")
-    });
-    assert_eq!(rt.state.drill, Drill::Device(MAC.into()));
     reload(&mut rt, |d| d.devices.retain(|v| v.device.id != MAC));
     assert_eq!(rt.state.drill, Drill::Day);
 }
@@ -471,7 +423,7 @@ fn a_renamed_device_relabels_its_crumb_and_focus_stays() {
         d.drill_to(
             Drill::Item {
                 device: MAC.into(),
-                key: "app:com.apple.dt.Xcode".into(),
+                key: "app:chrome".into(),
             },
             tx,
         )

@@ -2,12 +2,11 @@
 //! Pure, so tests run it without a window.
 
 use crate::colors::Rgb;
-use crate::layout::{self, MapItem, Rect};
+use crate::layout::{self, Rect};
 use crate::palette::Palette;
 use crate::ui::dash::{CellId, Drill};
 use crate::{day, format};
 use dwell_core::{DayDetail, Session};
-use jiff::tz::TimeZone;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MapLayout {
@@ -53,11 +52,6 @@ pub enum CellKind {
         device: String,
         hidden: Vec<(String, i64)>,
     },
-    Session {
-        device: String,
-        key: String,
-        index: usize,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,15 +65,13 @@ pub enum Label {
 /// fixed-width fake.
 pub type Measure<'a> = &'a dyn Fn(&str, f32, f32) -> (f32, f32);
 
-/// Session tiles read their clock span in `tz`.
-pub fn layout_in_timezone(
+pub fn layout(
     detail: &DayDetail,
     drill: &Drill,
     palette: &Palette,
     size: [f32; 2],
     dark: bool,
     measure: Measure,
-    tz: &TimeZone,
 ) -> MapLayout {
     let mut output = MapLayout::default();
     if size[0] <= 0. || size[1] <= 0. {
@@ -88,9 +80,7 @@ pub fn layout_in_timezone(
     let bounds = Rect::new(0., 0., f64::from(size[0]), f64::from(size[1]));
     let device_id = match drill {
         Drill::Day => None,
-        Drill::Device(device) | Drill::Item { device, .. } | Drill::Site { device, .. } => {
-            Some(device)
-        }
+        Drill::Device(device) | Drill::Item { device, .. } => Some(device),
     };
     let device = detail
         .devices
@@ -98,72 +88,36 @@ pub fn layout_in_timezone(
         .find(|d| Some(&d.device.id) == device_id);
     let tiles: Vec<_> = if let Some(device) = device {
         let bounds = bounds.inset(-4.);
-        let path = match drill {
-            Drill::Item { key, .. } => Some(key.clone()),
-            Drill::Site { browser, key, .. } => Some(format!("{browser}/{key}")),
+        let browser = match drill {
+            Drill::Item { key, .. } => day::item(device, key).filter(|i| !i.children.is_empty()),
             _ => None,
         };
-        let item = path.as_deref().and_then(|path| day::item(device, path));
-        if let Some(item) = item.filter(|i| i.children.is_empty()) {
-            let mut sessions = item.sessions.clone();
-            sessions.sort_by_key(|s| s.start_ms);
-            let rects = layout::slice(
-                &sessions
-                    .iter()
-                    .map(|s| (s.end_ms - s.start_ms) as f64)
-                    .collect::<Vec<_>>(),
-                bounds,
-            );
-            sessions
-                .into_iter()
-                .zip(rects)
-                .enumerate()
-                .map(|(index, (session, rect))| {
-                    (
-                        MapItem {
-                            id: format!(
-                                "{}/{}/{index}",
-                                device.device.id,
-                                path.as_deref().unwrap()
-                            ),
-                            device_id: device.device.id.clone(),
-                            item: item.clone(),
-                            hidden: Vec::new(),
-                            session: Some(session),
-                        },
-                        rect.inset(4.),
-                        Some(index),
-                    )
-                })
-                .collect()
-        } else {
-            let items = if let Some(item) = item {
-                let browser = dwell_core::DeviceDay {
-                    device: device.device.clone(),
-                    total_ms: item.total_ms,
-                    items: item.children.clone(),
-                };
-                let mut items = layout::map_items(&browser, item.total_ms, "More sites");
-                for child in &mut items {
-                    child.id = format!("{}/{}/{}", device.device.id, item.key, child.item.key);
-                }
-                items
-            } else {
-                layout::map_items(device, detail.wall_ms, "Other")
+        let items = if let Some(item) = browser {
+            let browser = dwell_core::DeviceDay {
+                device: device.device.clone(),
+                total_ms: item.total_ms,
+                items: item.children.clone(),
             };
-            let rects = layout::squarify(
-                &items
-                    .iter()
-                    .map(|i| i.total_ms() as f64)
-                    .collect::<Vec<_>>(),
-                bounds,
-            );
+            let mut items = layout::map_items(&browser, item.total_ms, "More sites");
+            for child in &mut items {
+                child.id = format!("{}/{}/{}", device.device.id, item.key, child.item.key);
+            }
             items
-                .into_iter()
-                .zip(rects)
-                .map(|(item, rect)| (item, rect.inset(4.), None))
-                .collect()
-        }
+        } else {
+            layout::map_items(device, detail.wall_ms, "Other")
+        };
+        let rects = layout::squarify(
+            &items
+                .iter()
+                .map(|i| i.item.total_ms as f64)
+                .collect::<Vec<_>>(),
+            bounds,
+        );
+        items
+            .into_iter()
+            .zip(rects)
+            .map(|(item, rect)| (item, rect.inset(4.)))
+            .collect()
     } else {
         layout::device_groups(detail, bounds)
             .into_iter()
@@ -174,14 +128,11 @@ pub fn layout_in_timezone(
                     total_ms: group.device.total_ms,
                     rect: group.label,
                 });
-                group
-                    .tiles
-                    .into_iter()
-                    .map(|(item, rect)| (item, rect, None))
+                group.tiles.into_iter().collect::<Vec<_>>()
             })
             .collect()
     };
-    for (item, rect, index) in tiles {
+    for (item, rect) in tiles {
         let x = rect.x.round();
         let y = rect.y.round();
         let rect = Rect::new(
@@ -193,17 +144,8 @@ pub fn layout_in_timezone(
         if rect.w <= 0. || rect.h <= 0. {
             continue;
         }
-        let total_ms = item.total_ms();
-        let name = item.session.as_ref().map_or_else(
-            || item.item.name.clone(),
-            |s| {
-                format!(
-                    "{} to {}",
-                    day::clock(s.start_ms, detail.end_ms, tz),
-                    day::clock(s.end_ms, detail.end_ms, tz)
-                )
-            },
-        );
+        let total_ms = item.item.total_ms;
+        let name = item.item.name.clone();
         let duration = format::duration(total_ms);
         let mut label = Label::None;
         let tiers = [(16., 22., 15.), (13., 15., 13.), (12., 13., 12.5)];
@@ -230,13 +172,7 @@ pub fn layout_in_timezone(
             }
         }
         let path = item.id.split_once('/').unwrap().1;
-        let kind = if let Some(index) = index {
-            CellKind::Session {
-                device: item.device_id.clone(),
-                key: path.rsplit_once('/').unwrap().0.to_owned(),
-                index,
-            }
-        } else if !item.hidden.is_empty() {
+        let kind = if !item.hidden.is_empty() {
             CellKind::Other {
                 device: item.device_id.clone(),
                 hidden: item
@@ -251,11 +187,8 @@ pub fn layout_in_timezone(
                 key: path.to_owned(),
             }
         };
-        let style = index.map_or_else(
-            || palette.style(&item.item.key, dark),
-            |i| palette.session_style(&item.item.key, i, dark),
-        );
-        let mut sessions = item.sessions().to_vec();
+        let style = palette.style(&item.item.key, dark);
+        let mut sessions = item.item.sessions.clone();
         sessions.sort_by_key(|s| s.start_ms);
         output.cells.push(Cell {
             id: item.id,
@@ -292,9 +225,9 @@ impl MapLayout {
                     self.cells
                         .iter()
                         .filter(|cell| match &cell.kind {
-                            CellKind::Item { device, .. }
-                            | CellKind::Other { device, .. }
-                            | CellKind::Session { device, .. } => *device == header.device,
+                            CellKind::Item { device, .. } | CellKind::Other { device, .. } => {
+                                *device == header.device
+                            }
                         })
                         .map(|c| format!("tile-{}", c.id)),
                 )
@@ -307,17 +240,6 @@ impl MapLayout {
 mod tests {
     use super::*;
     use dwell_core::{DayItem, DeviceDay, DeviceInfo, ItemKind, Platform};
-
-    fn layout(
-        detail: &DayDetail,
-        drill: &Drill,
-        palette: &Palette,
-        size: [f32; 2],
-        dark: bool,
-        measure: Measure,
-    ) -> MapLayout {
-        layout_in_timezone(detail, drill, palette, size, dark, measure, &TimeZone::UTC)
-    }
 
     fn measure(text: &str, pt: f32, _: f32) -> (f32, f32) {
         (text.chars().count() as f32 * pt * 0.5, pt)
@@ -403,70 +325,6 @@ mod tests {
     }
 
     #[test]
-    fn session_slices_are_chronological_with_sorted_indices() {
-        let mut detail = fixture();
-        detail.devices[0].items[0].sessions = vec![
-            Session {
-                start_ms: 20,
-                end_ms: 50,
-            },
-            Session {
-                start_ms: 0,
-                end_ms: 10,
-            },
-        ];
-        let drill = Drill::Item {
-            device: "a".into(),
-            key: "app:a".into(),
-        };
-        for size in [[100., 50.], [50., 100.]] {
-            let map = layout_in_timezone(
-                &detail,
-                &drill,
-                &Palette::default(),
-                size,
-                true,
-                &measure,
-                &TimeZone::UTC,
-            );
-            assert!(map.headers.is_empty());
-            assert_eq!(
-                map.cells.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
-                ["a/app:a/0", "a/app:a/1"]
-            );
-            assert_eq!(
-                map.cells.iter().map(|c| c.total_ms).collect::<Vec<_>>(),
-                [10, 30]
-            );
-            assert_eq!(
-                map.cells[0].sessions,
-                [Session {
-                    start_ms: 0,
-                    end_ms: 10
-                }]
-            );
-            assert_eq!(
-                map.cells[1].kind,
-                CellKind::Session {
-                    device: "a".into(),
-                    key: "app:a".into(),
-                    index: 1
-                }
-            );
-            assert_eq!(
-                map.cells[0].rect,
-                if size[0] > size[1] {
-                    Rect::new(0., 0., 22., 50.)
-                } else {
-                    Rect::new(0., 0., 50., 22.)
-                }
-            );
-            assert_eq!(map.cells[0].name, "00:00 to 00:00");
-            assert_eq!(map.focus_order(), ["tile-a/app:a/0", "tile-a/app:a/1"]);
-        }
-    }
-
-    #[test]
     fn labels_choose_first_fitting_tier_without_truncation() {
         let mut detail = fixture();
         let palette = Palette::default();
@@ -515,7 +373,7 @@ mod tests {
 
     #[test]
     fn headers_precede_their_own_ranked_tiles_in_focus_order() {
-        let tz = TimeZone::UTC;
+        let tz = jiff::tz::TimeZone::UTC;
         let mut detail = crate::demo::Demo::with_timezone(tz.clone())
             .day(day::query(jiff::civil::date(2026, 10, 28), &tz));
         detail.devices.reverse();
@@ -589,6 +447,14 @@ mod tests {
             map(&Drill::Item {
                 device: "a".into(),
                 key: "missing".into()
+            }),
+            map(&Drill::Device("a".into()))
+        );
+        // An app without websites has no drill of its own.
+        assert_eq!(
+            map(&Drill::Item {
+                device: "a".into(),
+                key: detail.devices[0].items[0].key.clone(),
             }),
             map(&Drill::Device("a".into()))
         );
