@@ -192,7 +192,7 @@ fn two_devices_converge_on_one_summary() {
     let code = mac.new_sync_code();
     for m in [&mac, &phone] {
         m.set_sync_config(Some(SyncConfig {
-            server_url: server.clone(),
+            server_url: Some(server.clone()),
             sync_code: code.clone(),
         }))
         .unwrap();
@@ -273,7 +273,7 @@ fn two_devices_converge_on_one_summary() {
     // A sync from scratch (fresh cursor) re-pulls everything and converges to the same totals.
     mac.set_sync_config(None).unwrap();
     mac.set_sync_config(Some(SyncConfig {
-        server_url: server.clone(),
+        server_url: Some(server.clone()),
         sync_code: code.clone(),
     }))
     .unwrap();
@@ -290,7 +290,7 @@ fn time_cut_by_away_since_leaves_other_devices_too() {
     let code = mac.new_sync_code();
     for m in [&mac, &phone] {
         m.set_sync_config(Some(SyncConfig {
-            server_url: server.clone(),
+            server_url: Some(server.clone()),
             sync_code: code.clone(),
         }))
         .unwrap();
@@ -352,11 +352,11 @@ fn sync_config_never_pairs_one_accounts_server_with_anothers_code() {
     let writer = open(&dir, "a.db", "A", Platform::Linux);
     let accounts = [
         SyncConfig {
-            server_url: "https://one.example".into(),
+            server_url: Some("https://one.example".into()),
             sync_code: reader.new_sync_code(),
         },
         SyncConfig {
-            server_url: "https://two.example".into(),
+            server_url: Some("https://two.example".into()),
             sync_code: reader.new_sync_code(),
         },
     ];
@@ -388,7 +388,7 @@ fn a_huge_device_name_is_clipped_and_still_syncs() {
     m.record_interval(0, 10_000, chrome("google-chrome", None))
         .unwrap();
     m.set_sync_config(Some(SyncConfig {
-        server_url: server,
+        server_url: Some(server),
         sync_code: m.new_sync_code(),
     }))
     .unwrap();
@@ -435,12 +435,12 @@ fn another_code_sees_nothing_and_typos_are_rejected() {
     let code_a = a.new_sync_code();
     let code_b = b.new_sync_code();
     a.set_sync_config(Some(SyncConfig {
-        server_url: server.clone(),
+        server_url: Some(server.clone()),
         sync_code: code_a.clone(),
     }))
     .unwrap();
     b.set_sync_config(Some(SyncConfig {
-        server_url: server.clone(),
+        server_url: Some(server.clone()),
         sync_code: code_b,
     }))
     .unwrap();
@@ -455,7 +455,7 @@ fn another_code_sees_nothing_and_typos_are_rejected() {
     let flipped = CROCKFORD.as_bytes()[CROCKFORD.find(last).unwrap() ^ 1] as char;
     let typo = format!("{}{flipped}", &code_a[..code_a.len() - 1]);
     let err = b.set_sync_config(Some(SyncConfig {
-        server_url: server,
+        server_url: Some(server),
         sync_code: typo,
     }));
     assert!(matches!(err, Err(DwellError::InvalidSyncCode)), "{err:?}");
@@ -475,7 +475,7 @@ fn device_total(m: &Dwell, device_id: &str) -> i64 {
 fn join(server: &str, code: &str, devices: &[&Arc<Dwell>]) {
     for m in devices {
         m.set_sync_config(Some(SyncConfig {
-            server_url: server.into(),
+            server_url: Some(server.into()),
             sync_code: code.into(),
         }))
         .unwrap();

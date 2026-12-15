@@ -127,6 +127,14 @@ impl Keys {
         })
     }
 
+    pub fn peer_key(code: &str, info: &[u8]) -> Result<[u8; 32]> {
+        let secret = decode_code(code)?;
+        let hk = Hkdf::<Sha256>::new(Some(b"spentday-sync-v1"), &secret);
+        let mut key = [0; 32];
+        hk.expand(info, &mut key).expect("32-byte HKDF output");
+        Ok(key)
+    }
+
     fn cipher(&self) -> XChaCha20Poly1305 {
         XChaCha20Poly1305::new_from_slice(&self.enc_key).expect("32-byte key")
     }
@@ -207,7 +215,7 @@ pub fn fit_batch(
     spans
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct WireDevice {
     pub id: String,
     pub name: String,
@@ -572,7 +580,7 @@ mod tests {
         )
         .unwrap();
         m.set_sync_config(Some(SyncConfig {
-            server_url: server.into(),
+            server_url: Some(server.into()),
             sync_code: code.into(),
         }))
         .unwrap();
@@ -779,7 +787,7 @@ mod tests {
         .unwrap();
         let config = |server_url: &str| {
             Some(SyncConfig {
-                server_url: server_url.into(),
+                server_url: Some(server_url.into()),
                 sync_code: m.new_sync_code(),
             })
         };

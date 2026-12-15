@@ -997,7 +997,7 @@ fn every_single_symbol_typo_in_a_sync_code_is_rejected() {
     let code = "0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3M-QC3F";
     let config = |sync_code: String| {
         Some(dwell_core::SyncConfig {
-            server_url: "http://127.0.0.1:1".into(),
+            server_url: Some("http://127.0.0.1:1".into()),
             sync_code,
         })
     };
@@ -1022,7 +1022,7 @@ fn sync_needs_a_valid_code() {
     let m = open(&dir, Platform::Linux);
     assert!(matches!(m.sync_now(), Err(DwellError::SyncNotConfigured)));
     let bad = dwell_core::SyncConfig {
-        server_url: "http://127.0.0.1:1".into(),
+        server_url: Some("http://127.0.0.1:1".into()),
         sync_code: "not-a-code".into(),
     };
     assert!(matches!(
@@ -1035,14 +1035,14 @@ fn sync_needs_a_valid_code() {
     assert_eq!((code.len(), code.split('-').count()), (69, 14));
     let typed = code.to_lowercase().replace('-', " ");
     m.set_sync_config(Some(dwell_core::SyncConfig {
-        server_url: "http://127.0.0.1:1/".into(),
+        server_url: Some("http://127.0.0.1:1/".into()),
         sync_code: typed,
     }))
     .unwrap();
     assert_eq!(
         m.sync_config().unwrap(),
         Some(dwell_core::SyncConfig {
-            server_url: "http://127.0.0.1:1".into(),
+            server_url: Some("http://127.0.0.1:1".into()),
             sync_code: code
         })
     );

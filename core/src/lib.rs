@@ -13,6 +13,7 @@ pub use filters::Filters;
 mod goals;
 pub use goals::{Goal, GoalTarget, MAX_GOALS, MIN_GOAL_LIMIT_MS};
 mod listener;
+mod p2p;
 mod store;
 mod summary;
 mod sync;
@@ -117,8 +118,18 @@ pub struct Summary {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
 pub struct SyncConfig {
-    pub server_url: String,
+    pub server_url: Option<String>,
     pub sync_code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
+pub struct PeerInfo {
+    pub device_id: String,
+    pub name: String,
+    pub platform: Platform,
+    pub last_seen_ms: Millis,
+    pub last_synced_ms: Millis,
+    pub nearby: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize)]
@@ -130,6 +141,10 @@ pub struct SyncReport {
     /// them for good, so one corrupt batch cannot stop every later one.
     #[uniffi(default = 0)]
     pub skipped_batches: u64,
+    #[uniffi(default = 0)]
+    pub peers: u64,
+    #[uniffi(default = [])]
+    pub peer_errors: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -140,6 +155,8 @@ pub enum DwellError {
     SyncNotConfigured,
     #[error("invalid sync code")]
     InvalidSyncCode,
+    #[error("peer refused the sync code")]
+    PeerRefused,
     #[error("network: {0}")]
     Network(String),
     #[error("server rejected request: {status} {message}")]
@@ -226,6 +243,7 @@ pub struct Dwell {
     /// Held for a whole `sync_now`, so the UI and a background job never
     /// push the same batch twice.
     syncing: Mutex<()>,
+    peers: Mutex<p2p::State>,
 }
 
 impl Dwell {
@@ -237,6 +255,7 @@ impl Dwell {
             }),
             listener_started: Mutex::new(false),
             syncing: Mutex::new(()),
+            peers: Mutex::default(),
         }))
     }
 
@@ -252,12 +271,13 @@ impl Dwell {
     }
 
     /// The client for the stored config, and the config generation it belongs to.
+    #[cfg(test)]
     fn sync_client(&self) -> Result<(sync::Client, i64), DwellError> {
         let (config, generation) = self.inner.store().sync_config()?;
         let (server_url, code) = config.ok_or(DwellError::SyncNotConfigured)?;
         // A URL stored by an older build was never held to today's rule, so
         // every client is built from the URL as it checks out now.
-        let server_url = sync::check_server_url(&server_url)?;
+        let server_url = sync::check_server_url(&server_url.ok_or(DwellError::SyncNotConfigured)?)?;
         let client = sync::Client::new(&server_url, sync::Keys::derive(&code)?);
         Ok((client, generation))
     }
@@ -272,54 +292,45 @@ impl Dwell {
                 if store.meta_i64(store::meta::SYNC_GENERATION)? != generation {
                     return Ok(None);
                 }
-                let device = own_device(store);
-                let device = sync::WireDevice {
-                    id: device.id,
-                    name: device.name,
-                    platform: device.platform,
-                };
-                let filters = store.site_filters()?;
-                let filters = (filters.set_at_ms > 0).then_some(filters);
-                let filters_at = filters.as_ref().map_or(0, |f| f.set_at_ms);
-                let spans = sync::fit_batch(
-                    &device,
-                    filters.as_ref(),
-                    store.own_spans_after_rev(
-                        store.meta_i64(store::meta::PUSHED_REV)?,
-                        sync::PUSH_BATCH_SPANS,
-                    )?,
-                );
-                if spans.is_empty() && filters_at <= store.meta_i64(store::meta::FILTERS_PUSHED)? {
-                    return Ok(None);
+                let vector = store.relay_vector()?;
+                let mut batch = store.next_batch(&client.keys().space_id, &vector)?;
+                if batch.is_none() {
+                    let filters = store.site_filters()?;
+                    if filters.set_at_ms <= store.meta_i64(store::meta::FILTERS_PUSHED)? {
+                        return Ok(None);
+                    }
+                    let device = own_device(store);
+                    batch = Some(sync::Batch {
+                        device: sync::WireDevice {
+                            id: device.id,
+                            name: device.name,
+                            platform: device.platform,
+                        },
+                        spans: vec![],
+                        filters: Some(filters),
+                    });
                 }
-                let max_rev = spans.last().map_or(0, |s| s.rev);
-                Ok(Some((
-                    sync::Batch {
-                        device,
-                        spans,
-                        filters,
-                    },
-                    max_rev,
-                    filters_at,
-                )))
+                let batch = batch.expect("batch or filters");
+                let max_rev = batch.spans.last().map_or(0, |span| span.rev);
+                let filters_at = batch
+                    .filters
+                    .as_ref()
+                    .map_or(0, |filters| filters.set_at_ms);
+                Ok(Some((batch, max_rev, filters_at)))
             })?;
             let Some((batch, max_rev, filters_at)) = next else {
                 return Ok(pushed);
             };
             client.push(&batch)?;
             pushed += batch.spans.len() as u64;
-            if !self.inner.store().advance_sync_position(
+            if !self.inner.store().advance_relay(
                 generation,
-                store::meta::PUSHED_REV,
+                &batch.device.id,
                 max_rev,
+                filters_at,
             )? {
                 return Ok(pushed);
             }
-            self.inner.store().advance_sync_position(
-                generation,
-                store::meta::FILTERS_PUSHED,
-                filters_at,
-            )?;
         }
     }
 
@@ -365,7 +376,11 @@ impl Dwell {
                         store::meta::PULL_CURSOR,
                         item.cursor,
                     )?,
-                    Some(batch) => store.merge_remote(generation, batch, item.cursor)?,
+                    Some(batch) => store.merge_remote(
+                        generation,
+                        batch,
+                        Some((store::meta::PULL_CURSOR, item.cursor)),
+                    )?,
                 };
                 drop(store);
                 if !written {
@@ -561,7 +576,13 @@ impl Dwell {
     pub fn set_sync_config(&self, config: Option<SyncConfig>) -> Result<(), DwellError> {
         let config = match config {
             Some(c) => {
-                let server_url = sync::check_server_url(c.server_url.trim())?;
+                let server_url = c
+                    .server_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(sync::check_server_url)
+                    .transpose()?;
                 Some((server_url, sync::canonical_code(&c.sync_code)?))
             }
             None => None,
@@ -570,26 +591,107 @@ impl Dwell {
         if store.sync_config()?.0 == config {
             return Ok(());
         }
-        store.set_sync_config(config.as_ref().map(|(s, c)| (s.as_str(), c.as_str())))
+        store.set_sync_config(config.as_ref().map(|(s, c)| (s.as_deref(), c.as_str())))?;
+        drop(store);
+        let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(host) = peers.host
+            && let Err(error) = peers.start(&self.inner, host)
+        {
+            eprintln!("Dwell: peer startup: {error}");
+        }
+        Ok(())
     }
 
     /// A call made while another is running waits for it, then runs.
     pub fn sync_now(&self) -> Result<SyncReport, DwellError> {
         let _running = self.syncing.lock().unwrap_or_else(|p| p.into_inner());
         let result = (|| {
-            let (client, generation) = self.sync_client()?;
-            // Learn filters before uploading activity recorded while offline.
-            let (pulled_spans, skipped_batches) = self.pull(&client, generation)?;
-            let pushed_spans = self.push(&client, generation)?;
-            Ok(SyncReport {
-                pushed_spans,
-                pulled_spans,
-                skipped_batches,
-                finished_at_ms: now_ms(),
-            })
+            let (config, generation) = self.inner.store().sync_config()?;
+            let (relay_url, code) = config.ok_or(DwellError::SyncNotConfigured)?;
+            let relay = relay_url
+                .map(|url| {
+                    sync::check_server_url(&url).and_then(|url| {
+                        sync::Keys::derive(&code).map(|keys| sync::Client::new(&url, keys))
+                    })
+                })
+                .transpose()?;
+            let mut report = SyncReport {
+                peers: 0,
+                peer_errors: vec![],
+                pushed_spans: 0,
+                pulled_spans: 0,
+                skipped_batches: 0,
+                finished_at_ms: 0,
+            };
+            let running = self
+                .peers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .running
+                .clone();
+            let peers = match running {
+                Some(peers) => Some(peers),
+                None => match p2p::Peers::browse_only(Arc::downgrade(&self.inner), &code) {
+                    Ok(peers) => {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        Some(peers)
+                    }
+                    Err(error) => {
+                        report.peer_errors.push(error.to_string());
+                        None
+                    }
+                },
+            };
+            if self.inner.store().meta_i64(store::meta::SYNC_GENERATION)? != generation {
+                report.finished_at_ms = now_ms();
+                return Ok(report);
+            }
+            if let Some(peers) = peers {
+                peers.sync(&self.inner, &mut report);
+            }
+            if let Some(client) = relay {
+                if self.inner.store().meta_i64(store::meta::SYNC_GENERATION)? != generation {
+                    report.finished_at_ms = now_ms();
+                    return Ok(report);
+                }
+                // Learn relay filters before forwarding any activity to it.
+                let (pulled, skipped) = self.pull(&client, generation)?;
+                report.pulled_spans += pulled;
+                report.skipped_batches = skipped;
+                report.pushed_spans += self.push(&client, generation)?;
+            }
+            report.finished_at_ms = now_ms();
+            Ok(report)
         })();
         self.inner.finish_scrub();
         result
+    }
+
+    /// Starts continuous LAN discovery, and optionally accepts peer connections.
+    pub fn start_peers(&self, host: bool) -> Result<(), DwellError> {
+        self.peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .start(&self.inner, host)
+    }
+
+    /// Stops discovery, closes the listener and interrupts its active sessions.
+    pub fn stop_peers(&self) {
+        self.peers.lock().unwrap_or_else(|p| p.into_inner()).stop();
+    }
+
+    pub fn nearby_devices(&self) -> Result<Vec<PeerInfo>, DwellError> {
+        let mut devices = self.inner.store().peers()?;
+        if let Some(peers) = self
+            .peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .running
+            .as_ref()
+        {
+            peers.nearby(&mut devices);
+        }
+        Ok(devices)
     }
 
     /// Serves `POST /v1/web` and `/v1/health` on 127.0.0.1:`port` for the browser extension, on a
@@ -605,6 +707,15 @@ impl Dwell {
             *started = true;
         }
         Ok(())
+    }
+}
+
+impl Drop for Dwell {
+    fn drop(&mut self) {
+        self.peers
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .stop();
     }
 }
 
@@ -644,7 +755,7 @@ mod tests {
         for device in [&a, &b] {
             device
                 .set_sync_config(Some(SyncConfig {
-                    server_url: url.clone(),
+                    server_url: Some(url.clone()),
                     sync_code: code.clone(),
                 }))
                 .unwrap();
@@ -697,7 +808,7 @@ mod tests {
         .unwrap();
         let config = |sync_code| {
             Some(SyncConfig {
-                server_url: "http://127.0.0.1:1".into(),
+                server_url: Some("http://127.0.0.1:1".into()),
                 sync_code,
             })
         };

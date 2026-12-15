@@ -341,7 +341,7 @@ fn main() -> Result<()> {
             let m = existing(&db)?;
             if let Some(server_url) = server {
                 m.set_sync_config(Some(SyncConfig {
-                    server_url,
+                    server_url: Some(server_url),
                     sync_code: sync_code()?,
                 }))?;
             }

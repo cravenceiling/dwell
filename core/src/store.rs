@@ -1,7 +1,7 @@
 //! SQLite storage. One connection per `Dwell`, guarded by its mutex. Other
 //! handles may have the same file open.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,8 @@ pub struct Hint {
 
 /// The schema stores apps, domains and times. It has no column for a URL or a
 /// title, so neither can reach the file or a sync batch.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
     CREATE TABLE devices (
         id TEXT PRIMARY KEY,
@@ -63,7 +64,18 @@ const MIGRATIONS: &[&str] = &[r#"
     CREATE INDEX web_hints_browser_at ON web_hints (browser, at_ms);
     CREATE INDEX web_hints_at ON web_hints (at_ms);
     CREATE INDEX spans_interval ON spans (interval_id) WHERE interval_id IS NOT NULL;
-"#];
+"#,
+    r#"
+    ALTER TABLE devices ADD COLUMN account TEXT;
+    CREATE TABLE peers (
+        device_id TEXT PRIMARY KEY,
+        last_addr TEXT NOT NULL,
+        last_seen_ms INTEGER NOT NULL,
+        last_synced_ms INTEGER NOT NULL
+    ) STRICT;
+    INSERT INTO meta (key, value) VALUES ('p2p_migrate_accounts', '1');
+"#,
+];
 
 pub mod meta {
     pub const SITE_FILTERS: &str = "site_filters";
@@ -74,6 +86,7 @@ pub mod meta {
     pub const OPEN_SPAN: &str = "open_span";
     pub const SYNC_SERVER: &str = "sync_server_url";
     pub const SYNC_CODE: &str = "sync_code";
+    pub const RELAY_PUSHED: &str = "relay_pushed";
     pub const PUSHED_REV: &str = "pushed_rev";
     pub const PULL_CURSOR: &str = "pull_cursor";
     /// Bumped whenever the sync config changes. A sync started under another
@@ -82,6 +95,9 @@ pub mod meta {
 }
 
 const SPAN_COLUMNS: &str = "device_id, id, start_ms, end_ms, app_id, app_name, domain, rev";
+
+pub type Vector = BTreeMap<String, i64>;
+pub type StoredSyncConfig = (Option<String>, String);
 
 pub struct Store {
     conn: Connection,
@@ -188,6 +204,23 @@ impl Store {
                 )));
             }
         };
+        if conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'p2p_migrate_accounts')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            let code: Option<String> = conn
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    [meta::SYNC_CODE],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(keys) = code.as_deref().map(crate::sync::Keys::derive).transpose()? {
+                conn.execute("UPDATE devices SET account = ?1", [&keys.space_id])?;
+            }
+            put_meta(&conn, "p2p_migrate_accounts", None)?;
+        }
         let maintenance_path = (!path.is_empty() && path != ":memory:").then_some(real);
         Ok(Store {
             conn,
@@ -351,29 +384,42 @@ impl Store {
     }
 
     /// The sync config and its generation, from one snapshot.
-    pub fn sync_config(&self) -> Result<(Option<(String, String)>, i64)> {
+    pub fn sync_config(&self) -> Result<(Option<StoredSyncConfig>, i64)> {
         self.snapshot(|store| {
             let server = store.meta(meta::SYNC_SERVER)?;
             let code = store.meta(meta::SYNC_CODE)?;
-            Ok((server.zip(code), store.meta_i64(meta::SYNC_GENERATION)?))
+            Ok((
+                code.map(|code| (server, code)),
+                store.meta_i64(meta::SYNC_GENERATION)?,
+            ))
         })
     }
 
     /// Stores a new sync config, resets both sync positions and bumps the
     /// generation, all in one transaction.
-    pub fn set_sync_config(&mut self, config: Option<(&str, &str)>) -> Result<()> {
+    pub fn set_sync_config(&mut self, config: Option<(Option<&str>, &str)>) -> Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for (key, value) in [
-            (meta::SYNC_SERVER, config.map(|c| c.0)),
+            (meta::SYNC_SERVER, config.and_then(|c| c.0)),
             (meta::SYNC_CODE, config.map(|c| c.1)),
             (meta::PUSHED_REV, None),
+            (meta::RELAY_PUSHED, None),
             (meta::FILTERS_PUSHED, None),
             (meta::PULL_CURSOR, None),
         ] {
             put_meta(&tx, key, value)?;
         }
+        let account = config
+            .map(|(_, code)| crate::sync::Keys::derive(code))
+            .transpose()?
+            .map(|keys| keys.space_id);
+        tx.execute(
+            "UPDATE devices SET account = ?1 WHERE id = ?2",
+            params![account, self.device_id],
+        )?;
+        tx.execute("DELETE FROM peers", [])?;
         tx.execute(
             "INSERT INTO meta (key, value) VALUES (?1, '1')
              ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
@@ -424,7 +470,7 @@ impl Store {
         &mut self,
         generation: i64,
         batch: &crate::sync::Batch,
-        cursor: i64,
+        position: Option<(&str, i64)>,
     ) -> Result<bool> {
         let device_id = &batch.device.id;
         let filters = batch.filters.as_ref();
@@ -433,6 +479,13 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !same_generation(&tx, generation)? {
             return Ok(false);
+        }
+        if device_id == &self.device_id {
+            if let Some((key, value)) = position {
+                advance(&tx, key, value)?;
+            }
+            tx.commit()?;
+            return Ok(true);
         }
         let value = tx
             .query_row(
@@ -453,12 +506,13 @@ impl Store {
             }
         }
         tx.execute(
-            "INSERT INTO devices (id, name, platform) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name, platform = excluded.platform",
+            "INSERT INTO devices (id, name, platform, account) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, platform = excluded.platform, account = excluded.account",
             params![
                 device_id,
                 batch.device.name,
-                platform_str(batch.device.platform)
+                platform_str(batch.device.platform),
+                crate::sync::Keys::derive(&tx.query_row("SELECT value FROM meta WHERE key = ?1", [meta::SYNC_CODE], |r| r.get::<_, String>(0))?)?.space_id
             ],
         )?;
         {
@@ -467,7 +521,7 @@ impl Store {
                  ON CONFLICT (device_id, id) DO UPDATE SET
                     start_ms = excluded.start_ms, end_ms = excluded.end_ms, app_id = excluded.app_id,
                     app_name = excluded.app_name, domain = excluded.domain, rev = excluded.rev
-                 WHERE excluded.rev > spans.rev"
+                 WHERE excluded.rev > spans.rev OR (excluded.rev = spans.rev AND excluded.domain IS NULL AND spans.domain IS NOT NULL)"
             ))?;
             for s in &batch.spans {
                 stmt.execute(params![
@@ -482,9 +536,160 @@ impl Store {
                 ])?;
             }
         }
-        advance(&tx, meta::PULL_CURSOR, cursor)?;
+        if let Some((key, value)) = position {
+            advance(&tx, key, value)?;
+            // Batches already read from this relay do not need forwarding back to it.
+            let mut vector = relay_vector(&tx, &self.device_id)?;
+            let rev = batch.spans.iter().map(|s| s.rev).max().unwrap_or(0);
+            let known = vector.entry(device_id.clone()).or_default();
+            *known = (*known).max(rev);
+            put_meta(
+                &tx,
+                meta::RELAY_PUSHED,
+                Some(&serde_json::to_string(&vector).expect("vector serializes")),
+            )?;
+        }
         tx.commit()?;
         Ok(true)
+    }
+
+    pub fn vector(&self, account: &str) -> Result<Vector> {
+        let mut stmt = self.conn.prepare("SELECT s.device_id, MAX(s.rev) FROM spans s JOIN devices d ON d.id = s.device_id WHERE d.account = ?1 GROUP BY s.device_id")?;
+        Ok(stmt
+            .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn next_batch(&self, account: &str, vector: &Vector) -> Result<Option<crate::sync::Batch>> {
+        for (origin, max_rev) in self.vector(account)? {
+            let rev = vector.get(&origin).copied().unwrap_or(0);
+            if max_rev <= rev {
+                continue;
+            }
+            let device = self.conn.query_row(
+                "SELECT id, name, platform FROM devices WHERE id = ?1",
+                [&origin],
+                |r| {
+                    Ok(crate::sync::WireDevice {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        platform: parse_platform(&r.get::<_, String>(2)?),
+                    })
+                },
+            )?;
+            let filters = self.site_filters()?;
+            let filters = (filters.set_at_ms > 0).then_some(filters);
+            let mut stmt = self.conn.prepare(&format!("SELECT {SPAN_COLUMNS} FROM spans WHERE device_id = ?1 AND rev > ?2 ORDER BY rev LIMIT ?3"))?;
+            let spans = stmt
+                .query_map(
+                    params![origin, rev, crate::sync::PUSH_BATCH_SPANS as i64],
+                    span_from_row,
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let spans = crate::sync::fit_batch(&device, filters.as_ref(), spans);
+            return Ok(Some(crate::sync::Batch {
+                device,
+                spans,
+                filters,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub fn relay_vector(&self) -> Result<Vector> {
+        relay_vector(&self.conn, &self.device_id)
+    }
+
+    pub fn advance_relay(
+        &mut self,
+        generation: i64,
+        origin: &str,
+        rev: i64,
+        filters_at: i64,
+    ) -> Result<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !same_generation(&tx, generation)? {
+            return Ok(false);
+        }
+        let mut vector = relay_vector(&tx, &self.device_id)?;
+        let known = vector.entry(origin.to_owned()).or_default();
+        *known = (*known).max(rev);
+        put_meta(
+            &tx,
+            meta::RELAY_PUSHED,
+            Some(&serde_json::to_string(&vector).expect("vector serializes")),
+        )?;
+        advance(&tx, meta::FILTERS_PUSHED, filters_at)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn note_peer(
+        &mut self,
+        generation: i64,
+        device: &crate::sync::WireDevice,
+        addr: &str,
+        synced: bool,
+    ) -> Result<bool> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !same_generation(&tx, generation)? || device.id == self.device_id {
+            return Ok(false);
+        }
+        let account = crate::sync::Keys::derive(&tx.query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [meta::SYNC_CODE],
+            |r| r.get::<_, String>(0),
+        )?)?
+        .space_id;
+        tx.execute("INSERT INTO devices(id, name, platform, account) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = excluded.name, platform = excluded.platform, account = excluded.account", params![device.id, device.name, platform_str(device.platform), account])?;
+        let now = crate::now_ms();
+        tx.execute("INSERT INTO peers(device_id, last_addr, last_seen_ms, last_synced_ms) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(device_id) DO UPDATE SET last_addr = CASE WHEN excluded.last_addr = '' THEN peers.last_addr ELSE excluded.last_addr END, last_seen_ms = excluded.last_seen_ms, last_synced_ms = MAX(peers.last_synced_ms, excluded.last_synced_ms)", params![device.id, addr, now, if synced { now } else { 0 }])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn mark_peer_synced(&mut self, generation: i64, device_id: &str) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !same_generation(&tx, generation)? {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE peers SET last_synced_ms = ?1 WHERE device_id = ?2",
+            params![crate::now_ms(), device_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn peer_addresses(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT last_addr FROM peers WHERE last_synced_ms > 0 AND last_addr != ''")?;
+        Ok(stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn peers(&self) -> Result<Vec<crate::PeerInfo>> {
+        let mut stmt = self.conn.prepare("SELECT p.device_id, d.name, d.platform, p.last_seen_ms, p.last_synced_ms FROM peers p JOIN devices d ON d.id = p.device_id ORDER BY p.last_seen_ms DESC, d.name")?;
+        Ok(stmt
+            .query_map([], |r| {
+                Ok(crate::PeerInfo {
+                    device_id: r.get(0)?,
+                    name: r.get(1)?,
+                    platform: parse_platform(&r.get::<_, String>(2)?),
+                    last_seen_ms: r.get(3)?,
+                    last_synced_ms: r.get(4)?,
+                    nearby: false,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// The latest `end_ms` among this device's spans. Its span table is the
@@ -864,6 +1069,30 @@ fn put_meta(conn: &Connection, key: &str, value: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn relay_vector(conn: &Connection, own: &str) -> Result<Vector> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [meta::RELAY_PUSHED],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(value) = value {
+        return serde_json::from_str(&value).map_err(|e| DwellError::Storage(e.to_string()));
+    }
+    let rev: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [meta::PUSHED_REV],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(BTreeMap::from([(
+        own.to_owned(),
+        rev.and_then(|v| v.parse().ok()).unwrap_or(0),
+    )]))
+}
+
 fn same_generation(conn: &Connection, generation: i64) -> Result<bool> {
     let current: Option<String> = conn
         .query_row(
@@ -961,6 +1190,45 @@ fn migrate(conn: &mut Connection, path: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_migration_preserves_account_and_relay_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        put_meta(&conn, meta::DEVICE_ID, Some("legacy")).unwrap();
+        put_meta(
+            &conn,
+            meta::SYNC_CODE,
+            Some(&crate::sync::encode_code(&[7; 32])),
+        )
+        .unwrap();
+        put_meta(&conn, meta::SYNC_SERVER, Some("http://127.0.0.1:8787")).unwrap();
+        put_meta(&conn, meta::PUSHED_REV, Some("17")).unwrap();
+        conn.execute("INSERT INTO devices(id, name, platform) VALUES ('legacy', 'Legacy', 'linux'), ('remote', 'Other', 'android')", []).unwrap();
+        conn.execute("INSERT INTO spans(device_id, id, start_ms, end_ms, app_id, app_name, rev) VALUES ('legacy', 's1', 0, 60000, 'terminal', 'Terminal', 17), ('remote', 's2', 60000, 90000, 'terminal', 'Terminal', 4)", []).unwrap();
+        drop(conn);
+        let store = Store::open(path.to_str().unwrap(), false).unwrap();
+        let account = "e44c35f296b205783c35f8bd45da5f74";
+        assert_eq!(
+            store.vector(account).unwrap(),
+            Vector::from([("legacy".into(), 17), ("remote".into(), 4)])
+        );
+        assert_eq!(
+            store.relay_vector().unwrap(),
+            Vector::from([("legacy".into(), 17)])
+        );
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(store.meta("p2p_migrate_accounts").unwrap(), None);
+    }
 
     #[test]
     fn a_failed_vacuum_does_not_fail_the_filter_change_and_sync_retries_it() {
