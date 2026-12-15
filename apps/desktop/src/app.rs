@@ -348,7 +348,10 @@ pub fn run(opts: Opts) -> ExitCode {
                 },
             );
         } else {
-            if let Some(core) = core {
+            if let Some(core) = &core {
+                if let Err(error) = core.start_peers(true) {
+                    eprintln!("dwell: start LAN sync: {error}");
+                }
                 if let Err(e) = core.start_web_listener(7853) {
                     eprintln!("dwell: browser extension listener on port 7853: {e}");
                 }
@@ -364,7 +367,7 @@ pub fn run(opts: Opts) -> ExitCode {
                 });
                 let seen = shared.clone();
                 tracking = Some(platform::start_tracking(
-                    core,
+                    core.clone(),
                     on_fatal,
                     Box::new(move |now, presence| {
                         let mut breaks = seen.breaks.lock().unwrap();
@@ -503,6 +506,9 @@ pub fn run(opts: Opts) -> ExitCode {
             ]
         },
     );
+    if let Some(core) = core {
+        core.stop_peers();
+    }
     drop(ticking);
     drop(breaking);
     if let Some(tracking) = tracking {
@@ -553,7 +559,8 @@ fn ticker(shared: Arc<Shared>) -> Sender<()> {
                     ui.panel.update_if(Panel::refresh);
                 }
             }
-            if !shared.demo && tick % 30 == 1 {
+            let appeared = sync::refresh_devices(&shared);
+            if !shared.demo && (appeared || tick % 30 == 1) {
                 sync::run(&shared, Trigger::Auto);
             }
         }

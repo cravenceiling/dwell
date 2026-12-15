@@ -761,6 +761,9 @@ fn candidates_skip_targets_that_have_goals() {
 struct RejectGoals(Demo);
 
 impl crate::store::Store for RejectGoals {
+    fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, dwell_core::DwellError> {
+        Ok(vec![])
+    }
     fn site_filters(&self) -> Result<Vec<String>, dwell_core::DwellError> {
         self.0.site_filters()
     }

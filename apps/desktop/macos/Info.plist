@@ -30,6 +30,12 @@
 	<string>public.app-category.productivity</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Dwell reads the address of the front tab and keeps only the site's domain, such as youtube.com. It also checks whether the window is private, and records no site for private windows. It never reads page titles or other tabs. Safari can't say whether a window is private, so Safari sites stay off unless you turn them on.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Dwell finds and syncs with your other devices on this network</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_dwell-sync._tcp</string>
+	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
