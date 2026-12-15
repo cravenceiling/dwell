@@ -18,15 +18,18 @@ import androidx.compose.ui.text.AnnotatedString
 import dev.cravenceiling.dwell.SyncState
 import dev.cravenceiling.dwell.SyncHistory
 import dev.cravenceiling.dwell.SyncResult
+import dev.cravenceiling.dwell.SyncLog
 import uniffi.dwell_core.PeerInfo
 import uniffi.dwell_core.Platform
 import uniffi.dwell_core.SyncConfig
+import uniffi.dwell_core.SyncReport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -119,6 +122,27 @@ class SyncScreenTest {
         compose.setContent { SyncScreen(SyncState(config = SyncConfig(null, "test-code")), SyncActions({}, {}, {}, {}, {})) }
         compose.onNodeWithText("No nearby devices").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Keep Dwell open", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun lanSuccessAndRelayFailureShowAsACompletedSync() {
+        val context = RuntimeEnvironment.getApplication()
+        SyncLog.record(
+            context,
+            Result.success(SyncReport(2uL, 3uL, System.currentTimeMillis(), 0uL, 1uL, listOf("Peer is offline"), "network: connection refused")),
+            relayConfigured = true,
+        )
+        compose.setContent {
+            SyncScreen(
+                SyncState(config = SyncConfig("https://sync.example.com", "test-code"), history = SyncLog.history(context)),
+                SyncActions({}, {}, {}, {}, {}),
+            )
+        }
+        compose.onNodeWithContentDescription("Succeeded").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Failed").assertDoesNotExist()
+        compose.onNodeWithText("LAN: Synced with 1 nearby device").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Relay: Couldn't sync. Check the relay URL and server.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Nearby device: Peer is offline").performScrollTo().assertIsDisplayed()
     }
 
     @Test

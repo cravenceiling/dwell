@@ -2,6 +2,7 @@ package dev.cravenceiling.dwell
 
 import android.app.Application
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,7 +35,7 @@ class SyncLogTest {
         assertEquals(
             SyncHistory(
                 lastGood = SyncResult(2_500, "Sent 1, received 2", "No nearby devices synced", "Not configured"),
-                failure = SyncResult(3_000, "Couldn't reach the server. Check the address and your connection.", relay = "Not configured"),
+                failure = SyncResult(3_000, "Couldn't reach the server. Check the address and your connection.", lan = "Result unavailable", relay = "Not configured"),
             ),
             SyncLog.history(context),
         )
@@ -52,10 +53,18 @@ class SyncLogTest {
     }
 
     @Test
-    fun aRelayFailureDoesNotSayTheLanFailed() {
-        SyncLog.record(context, unreachable, nowMs = 7_000, relayConfigured = true, lanOnFailure = "Synced with 1 nearby device")
-        val failure = SyncLog.history(context).failure!!
-        assertEquals("Synced with 1 nearby device", failure.lan)
-        assertEquals("Couldn't reach the server. Check the address and your connection.", failure.relay)
+    fun aRelayFailureKeepsTheCompletedLanResultAndPeerErrors() {
+        SyncLog.record(context, unreachable, nowMs = 6_000, relayConfigured = true)
+        SyncLog.record(
+            context,
+            Result.success(SyncReport(4uL, 5uL, 7_000, 0uL, 1uL, listOf("Device did not respond"), "network: connection refused")),
+            relayConfigured = true,
+        )
+        val history = SyncLog.history(context)
+        assertEquals(
+            SyncResult(7_000, "Sent 4, received 5", "Synced with 1 nearby device", "Couldn't sync. Check the relay URL and server.", listOf("Device did not respond")),
+            history.lastGood,
+        )
+        assertNull(history.failure)
     }
 }
