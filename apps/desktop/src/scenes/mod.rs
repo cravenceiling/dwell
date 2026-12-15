@@ -41,6 +41,7 @@ pub const DASH: Scenes<Dash> = &[
     ("settings-on", settings::on),
     ("settings-qr", settings::qr),
     ("settings-relay", settings::relay),
+    ("settings-relay-unreachable", settings::relay_unreachable),
     ("settings-peer-error", settings::peer_error),
     ("settings-waiting", settings::waiting),
     ("settings-on-revealed", settings::on_revealed),

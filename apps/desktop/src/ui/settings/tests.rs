@@ -617,6 +617,56 @@ fn peer_errors_leave_the_lan_result_and_relay_status_visible() {
 }
 
 #[test]
+fn relay_failure_keeps_the_completed_lan_result() {
+    let rt = runtime(
+        crate::scenes::DASH
+            .iter()
+            .find(|(name, _)| *name == "settings-relay-unreachable")
+            .unwrap()
+            .1,
+        true,
+    );
+    let elements = rt.elements();
+    for (key, expected) in [
+        ("last-sync", "At 14:32 · 18 sent, 342 received total"),
+        ("lan-result", "LAN: 1 device synced"),
+        (
+            "relay-result",
+            "Relay: couldn't sync. Check the relay URL and server.",
+        ),
+    ] {
+        let result = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap();
+        assert_eq!(result.text.as_deref(), Some(expected));
+    }
+    assert!(matches!(
+        rt.state.settings.sync.last,
+        Some(LastSync::Ok { .. })
+    ));
+}
+
+#[test]
+fn relay_disclosure_is_left_aligned_without_a_box() {
+    let mut rt = runtime(on, true);
+    let elements = rt.elements();
+    let toggle = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("relay-toggle"))
+        .unwrap();
+    let label = elements
+        .iter()
+        .find(|e| e.path.starts_with(&format!("{}/", toggle.path)) && e.text.is_some())
+        .unwrap();
+    assert_eq!(toggle.fill.a, 0.0);
+    assert!((label.rect[0] - toggle.rect[0]).abs() < 1.0);
+    click(&mut rt, "relay-toggle");
+    assert!(rt.state.settings.relay_expanded);
+    assert!(rt.find("server").is_some());
+}
+
+#[test]
 fn every_settings_control_can_be_reached_at_the_minimum_size() {
     let mut rt = runtime(
         crate::scenes::DASH

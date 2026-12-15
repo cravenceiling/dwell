@@ -123,6 +123,13 @@ pub fn peer_error(s: &mut Dash) {
         report.peer_errors = vec!["peer refused the sync code".into()];
     }
 }
+pub fn relay_unreachable(s: &mut Dash) {
+    relay(s);
+    s.settings.relay_expanded = false;
+    if let Some(LastSync::Ok { report, .. }) = &mut s.settings.sync.last {
+        report.relay_error = Some("network: connection refused".into());
+    }
+}
 pub fn waiting(s: &mut Dash) {
     on(s);
     s.settings.devices.clear();

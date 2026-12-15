@@ -468,7 +468,8 @@ fn last_sync(p: &Prefs, k: &Kit, tz: &TimeZone) -> El {
             report.peers,
             if report.peers == 1 { "" } else { "s" }
         ),
-        Some(LastSync::Failed { .. }) => "LAN: device sync times shown below".into(),
+        Some(LastSync::Ok { .. }) => "LAN: no nearby devices synced".into(),
+        Some(LastSync::Failed { .. }) => "LAN: result unavailable".into(),
         _ => "LAN: waiting for nearby devices".into(),
     };
     content = content.child(
@@ -480,19 +481,24 @@ fn last_sync(p: &Prefs, k: &Kit, tz: &TimeZone) -> El {
             .w_full(),
     );
     let relay_status = if !relay {
-        "Relay: off"
+        "Relay: off".to_owned()
     } else {
         match &p.sync.last {
-            Some(LastSync::Ok { .. }) => "Relay: synced",
-            Some(LastSync::Failed { .. }) => "Relay: couldn't sync",
-            None => "Relay: not yet synced",
+            Some(LastSync::Ok { report, .. }) => match &report.relay_error {
+                Some(_) => "Relay: couldn't sync. Check the relay URL and server.".into(),
+                None => "Relay: synced".into(),
+            },
+            Some(LastSync::Failed { .. }) => "Relay: result unavailable".into(),
+            None => "Relay: not yet synced".into(),
         }
     };
     content = content.child(
         text(relay_status)
             .key("relay-result")
             .font(font::BODY)
-            .color(k.c.text_muted),
+            .color(k.c.text_muted)
+            .wrap()
+            .w_full(),
     );
     if let Some(LastSync::Ok { report, .. }) = &p.sync.last {
         for (index, error) in report.peer_errors.iter().enumerate() {
@@ -717,15 +723,19 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
             }
             form = form.child(devices);
             form = form.child(
-                Button::new(if p.relay_expanded {
-                    "▾ Relay server (optional)"
-                } else {
-                    "▸ Relay server (optional)"
-                })
-                .expanded(p.relay_expanded)
-                .on_press(|d: &mut Dash| d.settings.relay_expanded = !d.settings.relay_expanded)
-                .build(k)
-                .key("relay-toggle"),
+                row().w_full().child(
+                    Button::new(if p.relay_expanded {
+                        "▾ Relay server (optional)"
+                    } else {
+                        "▸ Relay server (optional)"
+                    })
+                    .variant(ButtonVariant::Ghost)
+                    .expanded(p.relay_expanded)
+                    .on_press(|d: &mut Dash| d.settings.relay_expanded = !d.settings.relay_expanded)
+                    .build(k)
+                    .px(0.0)
+                    .key("relay-toggle"),
+                ),
             );
             if p.relay_expanded {
                 form = form.child(col().w_full().gap(7.0)

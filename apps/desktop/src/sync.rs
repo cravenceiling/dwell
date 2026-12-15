@@ -283,6 +283,7 @@ mod tests {
         release: Mutex<mpsc::Receiver<()>>,
         fail_off: AtomicBool,
         fail_run: AtomicBool,
+        fail_relay: AtomicBool,
     }
     impl Store for Fake {
         fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, dwell_core::DwellError> {
@@ -331,9 +332,12 @@ mod tests {
                 pushed_spans: n as u64,
                 pulled_spans: 342,
                 skipped_batches: 0,
-                peers: 0,
+                peers: 1,
                 peer_errors: vec![],
-                relay_error: None,
+                relay_error: self
+                    .fail_relay
+                    .load(Ordering::SeqCst)
+                    .then(|| "network: connection refused".into()),
                 finished_at_ms: 0,
             })
         }
@@ -383,6 +387,7 @@ mod tests {
             release: Mutex::new(wait),
             fail_off: AtomicBool::new(false),
             fail_run: AtomicBool::new(false),
+            fail_relay: AtomicBool::new(false),
         });
         let shared = shared(fake.clone(), false);
         shared.sync.lock().unwrap().configured = true;
@@ -557,6 +562,19 @@ mod tests {
         assert!(
             matches!(&s.sync.lock().unwrap().last, Some(LastSync::Failed { message, .. })
             if message == "Couldn't reach the sync server or read its answer. Check the address and your connection.")
+        );
+    }
+    #[test]
+    fn relay_failure_keeps_the_successful_lan_report() {
+        let (s, f, started, release) = fake();
+        f.fail_relay.store(true, Ordering::SeqCst);
+        run(&s, Trigger::Manual);
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        release.send(()).unwrap();
+        wait_idle(&s);
+        assert!(
+            matches!(&s.sync.lock().unwrap().last, Some(LastSync::Ok { report, .. })
+            if report.peers == 1 && report.relay_error.as_deref() == Some("network: connection refused"))
         );
     }
     #[test]
