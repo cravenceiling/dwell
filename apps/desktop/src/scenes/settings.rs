@@ -120,7 +120,7 @@ pub fn relay(s: &mut Dash) {
 pub fn peer_error(s: &mut Dash) {
     on(s);
     if let Some(LastSync::Ok { report, .. }) = &mut s.settings.sync.last {
-        report.peer_errors = vec!["peer refused the sync code".into()];
+        report.peer_errors = vec!["network: connection reset by peer".into()];
     }
 }
 pub fn relay_unreachable(s: &mut Dash) {

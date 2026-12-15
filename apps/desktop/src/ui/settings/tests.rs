@@ -671,7 +671,9 @@ fn peer_errors_leave_the_lan_result_and_relay_status_visible() {
     let elements = format!("{:?}", rt.elements());
     assert!(elements.contains("LAN: 1 device synced"));
     assert!(elements.contains("Relay: off"));
-    assert!(elements.contains("A nearby device uses a different sync code."));
+    assert!(
+        elements.contains("Couldn't finish syncing with a nearby device. Dwell will try again.")
+    );
 }
 
 #[test]

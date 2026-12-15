@@ -506,10 +506,14 @@ pub fn run(opts: Opts) -> ExitCode {
             ]
         },
     );
+    // The ticker restarts peers, so it must be gone before they stop.
+    if let Some((stop, handle)) = ticking {
+        drop(stop);
+        let _ = handle.join();
+    }
     if let Some(core) = core {
         core.stop_peers();
     }
-    drop(ticking);
     drop(breaking);
     if let Some(tracking) = tracking {
         tracking.stop();
@@ -541,9 +545,9 @@ fn quit_on_signals(dash: AppHandle<Dash>) {
 }
 
 /// Refreshes the dashboard every 30 s; syncs 10 s after start, then every 300 s.
-fn ticker(shared: Arc<Shared>) -> Sender<()> {
+fn ticker(shared: Arc<Shared>) -> (Sender<()>, std::thread::JoinHandle<()>) {
     let (stop, stopped) = mpsc::channel();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         let mut tick = 0u64;
         while stopped.recv_timeout(Duration::from_secs(10)) == Err(mpsc::RecvTimeoutError::Timeout)
         {
@@ -562,7 +566,7 @@ fn ticker(shared: Arc<Shared>) -> Sender<()> {
             sync::tick(&shared, tick);
         }
     });
-    stop
+    (stop, handle)
 }
 
 fn break_ticker(shared: Arc<Shared>) -> Sender<()> {
