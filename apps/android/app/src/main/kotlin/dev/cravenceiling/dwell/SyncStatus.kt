@@ -3,11 +3,18 @@ package dev.cravenceiling.dwell
 import android.content.Context
 import android.os.Build
 import androidx.core.content.edit
+import org.json.JSONArray
 import uniffi.dwell_core.Dwell
 import uniffi.dwell_core.DwellException
 import uniffi.dwell_core.SyncReport
 
-data class SyncResult(val atMs: Long, val message: String)
+data class SyncResult(
+    val atMs: Long,
+    val message: String,
+    val lan: String? = null,
+    val relay: String? = null,
+    val peerErrors: List<String> = emptyList(),
+)
 
 /**
  * The last sync that worked, and the last failure when it came after that. A failed run never
@@ -21,7 +28,12 @@ object SyncLog {
     fun history(context: Context): SyncHistory {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         fun read(key: String) = if (prefs.contains("${key}_at")) {
-            SyncResult(prefs.getLong("${key}_at", 0), prefs.getString("${key}_message", "").orEmpty())
+            val errors = JSONArray(prefs.getString("${key}_peers", "[]"))
+            SyncResult(
+                prefs.getLong("${key}_at", 0), prefs.getString("${key}_message", "").orEmpty(),
+                prefs.getString("${key}_lan", null), prefs.getString("${key}_relay", null),
+                List(errors.length()) { errors.getString(it) },
+            )
         } else {
             null
         }
@@ -30,13 +42,18 @@ object SyncLog {
 
     /** Runs a sync if one is configured and records the outcome. */
     fun syncIfConfigured(context: Context, dwell: Dwell) {
-        if (dwell.syncConfig() == null) return
+        val config = dwell.syncConfig() ?: return
+        val startedAt = System.currentTimeMillis()
         val outcome = try {
             Result.success(dwell.syncNow())
         } catch (e: Exception) {
             Result.failure(e)
         }
-        record(context, outcome)
+        val lanOnFailure = if (outcome.isFailure) {
+            val synced = runCatching { dwell.nearbyDevices().count { it.lastSyncedMs >= startedAt } }.getOrDefault(0)
+            if (synced > 0) "Synced with $synced nearby ${if (synced == 1) "device" else "devices"}" else "No completed LAN sync in this run"
+        } else null
+        record(context, outcome, relayConfigured = config.serverUrl != null, lanOnFailure = lanOnFailure)
     }
 
     /**
@@ -44,7 +61,13 @@ object SyncLog {
      * sync at once, and the one that started first may finish last.
      */
     @Synchronized
-    fun record(context: Context, outcome: Result<SyncReport>, nowMs: Long = System.currentTimeMillis()) {
+    fun record(
+        context: Context,
+        outcome: Result<SyncReport>,
+        nowMs: Long = System.currentTimeMillis(),
+        relayConfigured: Boolean = false,
+        lanOnFailure: String? = null,
+    ) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val goodAt = prefs.getLong("good_at", Long.MIN_VALUE)
         val failedAt = prefs.getLong("failed_at", Long.MIN_VALUE)
@@ -54,9 +77,15 @@ object SyncLog {
                 prefs.edit {
                     putLong("good_at", report.finishedAtMs)
                     putString("good_message", describe(report))
+                    putString("good_lan", if (report.peers == 0uL) "No nearby devices synced" else "Synced with ${report.peers} nearby ${if (report.peers == 1uL) "device" else "devices"}")
+                    putString("good_relay", if (relayConfigured) "Synced" else "Not configured")
+                    putString("good_peers", JSONArray(report.peerErrors).toString())
                     if (failedAt <= report.finishedAtMs) {
                         remove("failed_at")
                         remove("failed_message")
+                        remove("failed_lan")
+                        remove("failed_relay")
+                        remove("failed_peers")
                     }
                 }
             },
@@ -65,6 +94,10 @@ object SyncLog {
                 prefs.edit {
                     putLong("failed_at", nowMs)
                     putString("failed_message", describe(e))
+                    putString("failed_lan", lanOnFailure)
+                    val relayFailure = e is DwellException.Network || e is DwellException.Server || e is DwellException.Decrypt
+                    putString("failed_relay", if (!relayConfigured) "Not configured" else if (relayFailure) describe(e) else "Result unavailable")
+                    remove("failed_peers")
                 }
             },
         )

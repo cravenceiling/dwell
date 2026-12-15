@@ -31,7 +31,7 @@ class DemoModeTest {
         val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java).putExtra("demo", true)
         ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             compose.onNodeWithContentDescription("Sync settings").performClick()
-            compose.onNodeWithText("https://sync.example.com").assertIsDisplayed()
+            compose.onNodeWithText("Devices").assertIsDisplayed()
             scenario.onActivity { activity ->
                 val keys = activity.viewModelStore.keys()
                 // The dashboard's model shows up here, so a SyncViewModel would too.

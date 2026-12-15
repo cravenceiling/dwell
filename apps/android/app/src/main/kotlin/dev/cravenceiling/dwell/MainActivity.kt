@@ -13,14 +13,21 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.repeatOnLifecycle
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import dev.cravenceiling.dwell.ui.DashboardActions
 import dev.cravenceiling.dwell.ui.DashboardScreen
 import dev.cravenceiling.dwell.ui.HiddenSitesActions
@@ -28,6 +35,7 @@ import dev.cravenceiling.dwell.ui.HiddenSitesScreen
 import dev.cravenceiling.dwell.ui.DwellTheme
 import dev.cravenceiling.dwell.ui.SyncActions
 import dev.cravenceiling.dwell.ui.SyncScreen
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,9 +98,31 @@ class MainActivity : ComponentActivity() {
         }
         val model: SyncViewModel = viewModel()
         val state by model.state.collectAsStateWithLifecycle()
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    model.refreshPeers()
+                    delay(3_000)
+                }
+            }
+        }
         SyncScreen(
             state,
-            SyncActions(back = back, create = model::create, join = model::join, syncNow = model::sync, turnOff = model::turnOff),
+            SyncActions(
+                back = back, create = model::create, join = model::join, syncNow = model::sync,
+                turnOff = model::turnOff, relay = model::relay,
+                scanCode = { onCode, onError ->
+                    val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+                    runCatching {
+                        GmsBarcodeScanning.getClient(this, options).startScan()
+                            .addOnSuccessListener { barcode ->
+                                barcode.rawValue?.let(onCode) ?: onError("The QR code has no sync code.")
+                            }
+                            .addOnFailureListener { onError("Couldn't scan a code. Paste a sync code or try again.") }
+                    }.onFailure { onError("Couldn't open the scanner. Paste a sync code or try again.") }
+                },
+            ),
         )
     }
 
@@ -100,7 +130,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun DemoSync(back: () -> Unit) {
         val state = remember { demoSyncState() }
-        SyncScreen(state, SyncActions(back = back, create = {}, join = { _, _ -> }, syncNow = {}, turnOff = {}))
+        SyncScreen(state, SyncActions(back = back, create = {}, join = {}, syncNow = {}, turnOff = {}))
     }
 
     /** Some devices ship without some settings screens, so this falls back to App info, then Settings. */
