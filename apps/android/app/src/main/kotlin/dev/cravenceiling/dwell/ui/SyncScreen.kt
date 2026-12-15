@@ -90,7 +90,7 @@ fun SyncScreen(state: SyncState, actions: SyncActions) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             val config = state.config
-            if (config == null) SetUp(state, actions) else Configured(config.serverUrl, config.syncCode, state, actions)
+            if (config == null) SetUp(state, actions) else Configured(config.serverUrl.orEmpty(), config.syncCode, state, actions)
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         }
     }

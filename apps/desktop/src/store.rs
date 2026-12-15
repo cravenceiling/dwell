@@ -115,6 +115,8 @@ impl Store for Demo {
             pushed_spans: 18,
             pulled_spans: 342,
             skipped_batches: 0,
+            peers: 0,
+            peer_errors: vec![],
             finished_at_ms: now_ms(),
         })
     }

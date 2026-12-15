@@ -482,7 +482,7 @@ fn day_keys_and_escape_at_the_top() {
 fn configured_runtime() -> Runtime<Dash> {
     let demo = Demo::with_timezone(new_york());
     *demo.sync.lock().unwrap() = Some(dwell_core::SyncConfig {
-        server_url: "https://sync.example.com".into(),
+        server_url: Some("https://sync.example.com".into()),
         sync_code: "7KQ2-M3XP".into(),
     });
     let shared = Arc::new(Shared {

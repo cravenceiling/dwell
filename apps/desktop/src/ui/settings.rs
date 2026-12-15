@@ -72,7 +72,8 @@ impl Prefs {
             self.copied_until = None;
         }
         if let Some(c) = &config {
-            self.server.replace_text(&c.server_url);
+            self.server
+                .replace_text(c.server_url.as_deref().unwrap_or(""));
         }
         self.config = Some(config);
     }
@@ -342,7 +343,9 @@ fn act(d: &mut Dash, action: Action) {
             _ => return,
         },
         Action::Save => match d.settings.config.as_ref().and_then(Option::as_ref) {
-            Some(c) if c.server_url != d.settings.server.text => c.sync_code.clone(),
+            Some(c) if c.server_url.as_deref().unwrap_or("") != d.settings.server.text => {
+                c.sync_code.clone()
+            }
             _ => return,
         },
         _ => String::new(),
@@ -604,7 +607,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                         .key("turn-off"),
                 )
                 .child(el().grow(1.0));
-            if p.server.text != config.server_url {
+            if p.server.text != config.server_url.as_deref().unwrap_or("") {
                 actions = actions.child(
                     Button::new("Save Server")
                         .disabled(!valid_server(p) || p.working)

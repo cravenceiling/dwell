@@ -36,7 +36,7 @@ fn off(d: &mut Dash) {
 fn on(d: &mut Dash) {
     off(d);
     d.settings.apply_config(Some(SyncConfig {
-        server_url: "https://sync.example.com".into(),
+        server_url: Some("https://sync.example.com".into()),
         sync_code: CODE.into(),
     }));
 }

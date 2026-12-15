@@ -109,6 +109,7 @@ private fun detail(e: DwellException): String = when (e) {
     is DwellException.Network -> e.v1
     is DwellException.OldDatabase -> e.path
     is DwellException.Server -> "HTTP ${e.status}"
+    is DwellException.PeerRefused,
     is DwellException.Decrypt,
     is DwellException.InvalidSyncCode,
     is DwellException.SyncNotConfigured,
@@ -124,6 +125,7 @@ fun describe(e: Throwable): String = when (e) {
 private fun describeCore(e: DwellException): String = when (e) {
     is DwellException.Network -> "Couldn't reach the server. Check the address and your connection."
     is DwellException.Server -> "The server refused the request (HTTP ${e.status})."
+    is DwellException.PeerRefused -> "A nearby device refused the sync code."
     is DwellException.Decrypt -> "Data on the server can't be read with this code. Is it the right code?"
     is DwellException.InvalidSyncCode -> "That isn't a valid sync code."
     is DwellException.SyncNotConfigured -> "Sync isn't set up yet."

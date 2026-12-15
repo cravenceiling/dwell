@@ -58,7 +58,7 @@ pub fn on(s: &mut Dash) {
         .unwrap()
         .timestamp();
     s.settings.apply_config(Some(SyncConfig {
-        server_url: "https://sync.example.com".into(),
+        server_url: Some("https://sync.example.com".into()),
         sync_code: CODE.into(),
     }));
     s.settings.sync = SyncView {
@@ -70,6 +70,8 @@ pub fn on(s: &mut Dash) {
                 pushed_spans: 18,
                 pulled_spans: 342,
                 skipped_batches: 0,
+                peers: 0,
+                peer_errors: vec![],
                 finished_at_ms: at.as_millisecond(),
             },
         }),

@@ -41,6 +41,7 @@ pub fn user_message(e: &DwellError) -> String {
         DwellError::Server { status: 400..=499, .. } => "The sync server turned down the request.".into(),
         DwellError::Server { status: 500..=599, .. } => "The sync server had a problem. Try again later.".into(),
         DwellError::Server { .. } => "The sync server sent an answer Dwell doesn't understand.".into(),
+        DwellError::PeerRefused => "A nearby device refused the sync code.".into(),
         DwellError::Decrypt => "Data on the server couldn't be decrypted. Make sure every device uses the same sync code.".into(),
         DwellError::InvalidArgument(detail) => format!("Dwell couldn't use that value. {detail}"),
         DwellError::OldDatabase { .. } => "This data was made by an early test build of Dwell and can't be opened. Quit Dwell, delete the database with its -wal and -shm files, and open Dwell again to start over.".into(),

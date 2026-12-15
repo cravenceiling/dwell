@@ -118,7 +118,7 @@ pub fn configure(
         let result = shared
             .store
             .set_sync_config(Some(SyncConfig {
-                server_url: server.trim().trim_end_matches('/').to_owned(),
+                server_url: Some(server.trim().trim_end_matches('/').to_owned()),
                 sync_code: code.trim().to_owned(),
             }))
             .map_err(|e| crate::format::error("save sync settings", &e));
@@ -258,6 +258,8 @@ mod tests {
                 pushed_spans: n as u64,
                 pulled_spans: 342,
                 skipped_batches: 0,
+                peers: 0,
+                peer_errors: vec![],
                 finished_at_ms: 0,
             })
         }
@@ -298,7 +300,7 @@ mod tests {
         let (release, wait) = mpsc::channel();
         let fake = Arc::new(Fake {
             config: Mutex::new(Some(SyncConfig {
-                server_url: "https://sync.example.com".into(),
+                server_url: Some("https://sync.example.com".into()),
                 sync_code: "old-code".into(),
             })),
             calls: AtomicUsize::new(0),
@@ -356,8 +358,8 @@ mod tests {
         assert_eq!(s.sync.lock().unwrap().generation, 1);
         assert!(s.sync.lock().unwrap().resync_when_done);
         assert_eq!(
-            f.sync_config().unwrap().unwrap().server_url,
-            "https://other.example.com"
+            f.sync_config().unwrap().unwrap().server_url.as_deref(),
+            Some("https://other.example.com")
         );
         release.send(()).unwrap();
         assert_eq!(started.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
@@ -422,7 +424,7 @@ mod tests {
         let store = Arc::new(Demo::new());
         store
             .set_sync_config(Some(SyncConfig {
-                server_url: "https://sync.example.com".into(),
+                server_url: Some("https://sync.example.com".into()),
                 sync_code: store.new_sync_code(),
             }))
             .unwrap();
