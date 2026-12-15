@@ -285,7 +285,12 @@ impl Peers {
                             if candidate.addrs.iter().any(|addr| contacted.contains(addr)) {
                                 continue;
                             }
-                            if peers.contact(&inner, &candidate).ok().flatten().is_some() {
+                            if peers
+                                .contact(&inner, &candidate, true)
+                                .ok()
+                                .flatten()
+                                .is_some()
+                            {
                                 contacted.extend(candidate.addrs);
                             }
                         }
@@ -311,6 +316,7 @@ impl Peers {
         &self,
         inner: &Inner,
         candidate: &Found,
+        report_unavailable: bool,
     ) -> Result<Option<session::Outcome>, DwellError> {
         if inner
             .store()
@@ -340,6 +346,8 @@ impl Peers {
             {
                 continue;
             }
+            let mut on_lan = false;
+            let mut connected = false;
             let result = (|| {
                 // A UDP connect selects a route without sending a packet. Cached LAN addresses
                 // must not start using a tunnel when the device's network changes.
@@ -357,6 +365,7 @@ impl Peers {
                 ) {
                     return Err(network("peer route is not on the LAN"));
                 }
+                on_lan = true;
                 let stream =
                     TcpStream::connect_timeout(addr, Duration::from_secs(2)).map_err(network)?;
                 if !lan_route(
@@ -364,8 +373,10 @@ impl Peers {
                     *addr,
                     &if_addrs::get_if_addrs().map_err(network)?,
                 ) {
+                    on_lan = false;
                     return Err(network("peer route is not on the LAN"));
                 }
+                connected = true;
                 let Some(mut permit) = self.limits.reserve(&stream, Role::Initiator)? else {
                     return Ok(None);
                 };
@@ -383,14 +394,20 @@ impl Peers {
                 }
                 Ok(None) => return Ok(None),
                 Err(error) => {
-                    inner
-                        .store()
-                        .peer_failed(self.generation, &addr.to_string())?;
+                    if on_lan
+                        && let Err(error) = inner
+                            .store()
+                            .peer_failed(self.generation, &addr.to_string())
+                    {
+                        eprintln!("Dwell: peer cache: {error}");
+                    }
                     self.failures
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .insert(*addr, Instant::now());
-                    last_error = Some(error);
+                    if report_unavailable || connected || matches!(error, DwellError::PeerRefused) {
+                        last_error = Some(error);
+                    }
                 }
             }
         }
@@ -422,7 +439,7 @@ impl Peers {
         let mut devices = HashSet::new();
         for (index, mut candidate) in found.into_iter().enumerate() {
             candidate.addrs.retain(|a| addresses.insert(*a));
-            match self.contact(inner, &candidate) {
+            match self.contact(inner, &candidate, index < discovered) {
                 Ok(Some(outcome)) => {
                     devices.insert(outcome.device_id);
                     report.pushed_spans += outcome.pushed;
@@ -431,9 +448,7 @@ impl Peers {
                 Ok(None) => {}
                 Err(error) => {
                     eprintln!("Dwell: peer sync: {error}");
-                    if index < discovered {
-                        report.peer_errors.push(error.to_string());
-                    }
+                    report.peer_errors.push(error.to_string());
                 }
             }
         }

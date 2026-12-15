@@ -714,8 +714,11 @@ fn a_successful_pull_and_failed_push_reports_the_push_error() {
     proxy.fail_push.store(true, Ordering::SeqCst);
     let report = a.sync_now().unwrap();
     assert_eq!(
-        report.relay_error.as_deref(),
-        Some("server rejected request: 503 ")
+        report.relay_error,
+        Some(DwellError::Server {
+            status: 503,
+            message: String::new()
+        })
     );
     assert_eq!((report.pulled_spans, report.pushed_spans), (1, 0));
     assert_eq!(
@@ -918,8 +921,11 @@ fn a_failed_pull_skips_the_push_and_reports_the_pull_error() {
         .unwrap();
     proxy.fail_pull.store(true, Ordering::SeqCst);
     assert_eq!(
-        a.sync_now().unwrap().relay_error.as_deref(),
-        Some("server rejected request: 502 ")
+        a.sync_now().unwrap().relay_error,
+        Some(DwellError::Server {
+            status: 502,
+            message: String::new()
+        })
     );
     proxy.fail_pull.store(false, Ordering::SeqCst);
     assert_eq!(counts(b.sync_now().unwrap()), (0, 0));
@@ -928,7 +934,10 @@ fn a_failed_pull_skips_the_push_and_reports_the_pull_error() {
     proxy.fail_pull.store(true, Ordering::SeqCst);
     proxy.fail_push.store(true, Ordering::SeqCst);
     assert_eq!(
-        a.sync_now().unwrap().relay_error.as_deref(),
-        Some("server rejected request: 502 ")
+        a.sync_now().unwrap().relay_error,
+        Some(DwellError::Server {
+            status: 502,
+            message: String::new()
+        })
     );
 }

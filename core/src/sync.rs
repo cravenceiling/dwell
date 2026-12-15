@@ -961,13 +961,10 @@ mod tests {
             }
         }
         let m = device(&dir, "m.db", &server, &code);
-        assert!(
-            m.sync_now()
-                .unwrap()
-                .relay_error
-                .unwrap()
-                .starts_with("server rejected request: 302 ")
-        );
+        assert!(matches!(
+            m.sync_now().unwrap().relay_error,
+            Some(DwellError::Server { status: 302, .. })
+        ));
         assert!(server_hits.load(std::sync::atomic::Ordering::SeqCst) >= 3);
         assert_eq!(target_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
     }

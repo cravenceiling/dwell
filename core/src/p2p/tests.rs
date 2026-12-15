@@ -421,7 +421,8 @@ fn fake_discovery_counts_one_peer_and_skips_self_and_foreign_tags() {
                 &Found {
                     tag_ok: true,
                     addrs: vec![self_address]
-                }
+                },
+                true
             )
             .unwrap()
             .is_none()
@@ -772,7 +773,10 @@ fn two_inbound_handshakes_do_not_block_an_outbound_sync() {
                 .unwrap(),
         ],
     };
-    let outcome = a_peers.contact(&a.inner, &candidate).unwrap().unwrap();
+    let outcome = a_peers
+        .contact(&a.inner, &candidate, true)
+        .unwrap()
+        .unwrap();
     assert_eq!((outcome.pushed, outcome.pulled), (1, 0));
     assert_eq!(a_peers.limits.handshakes.load(Ordering::Acquire), 2);
     assert_eq!(a_peers.failures.lock().unwrap().len(), 0);
@@ -787,14 +791,19 @@ fn two_inbound_handshakes_do_not_block_an_outbound_sync() {
                 .unwrap(),
         );
     }
-    assert!(a_peers.contact(&a.inner, &candidate).unwrap().is_none());
+    assert!(
+        a_peers
+            .contact(&a.inner, &candidate, true)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(a_peers.failures.lock().unwrap().len(), 0);
     assert_eq!(a.inner.store().peer_addresses().unwrap().len(), 1);
     b_peers.stop();
 }
 
 #[test]
-fn cached_only_failures_stay_out_of_the_report_and_expire_after_five_attempts() {
+fn cached_only_connection_failures_stay_quiet_and_keep_recent_addresses() {
     let a = device("A", 14);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let unavailable = listener.local_addr().unwrap();
@@ -813,7 +822,7 @@ fn cached_only_failures_stay_out_of_the_report_and_expire_after_five_attempts() 
             true,
         )
         .unwrap();
-    for attempt in 1..=5 {
+    for _ in 1..=5 {
         // A fresh runtime proves the failure count survives discovery restarts.
         let peers = Peers::with_discovery(
             Arc::downgrade(&a.inner),
@@ -830,10 +839,7 @@ fn cached_only_failures_stay_out_of_the_report_and_expire_after_five_attempts() 
             (0, 0, 0)
         );
         assert_eq!(report.peer_errors, Vec::<String>::new());
-        assert_eq!(
-            a.inner.store().peer_addresses().unwrap().len(),
-            usize::from(attempt < 5)
-        );
+        assert_eq!(a.inner.store().peer_addresses().unwrap().len(), 1);
     }
     assert_eq!(a.nearby_devices().unwrap()[0].name, "Phone");
 }
@@ -865,7 +871,8 @@ fn stale_runtime_keeps_the_generation_captured_with_its_discovery_key() {
                 &Found {
                     tag_ok: true,
                     addrs: vec!["127.0.0.1:1".parse().unwrap()]
-                }
+                },
+                true
             )
             .unwrap()
             .is_none()
@@ -967,8 +974,11 @@ fn relay_errors_preserve_successful_lan_results() {
         );
         assert_eq!(report.peer_errors, Vec::<String>::new());
         assert_eq!(
-            report.relay_error.as_deref(),
-            Some("server rejected request: 503 relay unavailable")
+            report.relay_error,
+            Some(DwellError::Server {
+                status: 503,
+                message: "relay unavailable".into()
+            })
         );
         assert!(report.finished_at_ms > 0);
         assert_eq!(a.recent_spans(10).unwrap().len(), 2);
@@ -976,4 +986,279 @@ fn relay_errors_preserve_successful_lan_results() {
         relay_thread.join().unwrap();
         b_peers.stop();
     }
+}
+
+#[test]
+fn invalid_stored_relay_url_still_completes_lan_sync() {
+    let (a, b) = (device("A", 20), device("B", 20));
+    a.inner
+        .store()
+        .set_meta(meta::SYNC_SERVER, Some("http://sync.example.com"))
+        .unwrap();
+    b.record_interval(0, 60_000, terminal()).unwrap();
+    let host = Peers::with_discovery(
+        Arc::downgrade(&b.inner),
+        fake(vec![]),
+        generation(&b),
+        true,
+        false,
+    )
+    .unwrap();
+    let peers = Peers::with_discovery(
+        Arc::downgrade(&a.inner),
+        fake(vec![Found {
+            tag_ok: true,
+            addrs: vec![format!("127.0.0.1:{}", host.port.unwrap()).parse().unwrap()],
+        }]),
+        generation(&a),
+        false,
+        false,
+    )
+    .unwrap();
+    a.peers.lock().unwrap().running = Some(peers);
+    let report = a.sync_now().unwrap();
+    assert_eq!((report.peers, report.pulled_spans), (1, 1));
+    assert_eq!(a.recent_spans(1).unwrap()[0].end_ms, 60_000);
+    assert_eq!(report.relay_error, Some(DwellError::InvalidArgument("Use https:// for sync.example.com. Plain http:// only works for this device or a private network address.".into())));
+    host.stop();
+}
+
+#[test]
+fn cache_write_failure_keeps_network_error_and_tries_the_next_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let a = Dwell::open(path.to_string_lossy().into(), "A".into(), Platform::Linux).unwrap();
+    a.set_sync_config(Some(SyncConfig {
+        server_url: None,
+        sync_code: sync::encode_code(&[21; 32]),
+    }))
+    .unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch("CREATE TRIGGER refuse_failure BEFORE UPDATE OF failures ON peers WHEN NEW.failures > OLD.failures BEGIN SELECT RAISE(ABORT, 'cache write failed'); END;").unwrap();
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = dead.local_addr().unwrap();
+    drop(dead);
+    let a_generation = generation(&a);
+    a.inner
+        .store()
+        .note_peer(
+            a_generation,
+            &WireDevice {
+                id: "sleeping".into(),
+                name: "Phone".into(),
+                platform: Platform::Android,
+            },
+            &addr.to_string(),
+            true,
+        )
+        .unwrap();
+    let b = device("B", 21);
+    b.record_interval(0, 60_000, terminal()).unwrap();
+    let host = Peers::with_discovery(
+        Arc::downgrade(&b.inner),
+        fake(vec![]),
+        generation(&b),
+        true,
+        false,
+    )
+    .unwrap();
+    let peers = Peers::with_discovery(
+        Arc::downgrade(&a.inner),
+        fake(vec![]),
+        generation(&a),
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(matches!(
+        peers.contact(
+            &a.inner,
+            &Found {
+                tag_ok: true,
+                addrs: vec![addr]
+            },
+            true
+        ),
+        Err(DwellError::Network(_))
+    ));
+    peers.failures.lock().unwrap().clear();
+    let outcome = peers
+        .contact(
+            &a.inner,
+            &Found {
+                tag_ok: true,
+                addrs: vec![
+                    addr,
+                    format!("127.0.0.1:{}", host.port.unwrap()).parse().unwrap(),
+                ],
+            },
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!((outcome.pushed, outcome.pulled), (0, 1));
+    assert_eq!(a.recent_spans(1).unwrap()[0].end_ms, 60_000);
+    host.stop();
+}
+
+#[test]
+fn off_lan_attempt_does_not_age_the_cached_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let a = Dwell::open(path.to_string_lossy().into(), "A".into(), Platform::Linux).unwrap();
+    a.set_sync_config(Some(SyncConfig {
+        server_url: None,
+        sync_code: sync::encode_code(&[22; 32]),
+    }))
+    .unwrap();
+    let addr = "[fdff:ffff:ffff:ffff::1]:7854";
+    let a_generation = generation(&a);
+    a.inner
+        .store()
+        .note_peer(
+            a_generation,
+            &WireDevice {
+                id: "phone".into(),
+                name: "Phone".into(),
+                platform: Platform::Android,
+            },
+            addr,
+            true,
+        )
+        .unwrap();
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute(
+        "UPDATE peers SET failures = 4, last_synced_ms = ?1",
+        [crate::now_ms() - 25 * 60 * 60 * 1000],
+    )
+    .unwrap();
+    let peers = Peers::with_discovery(
+        Arc::downgrade(&a.inner),
+        fake(vec![]),
+        generation(&a),
+        false,
+        false,
+    )
+    .unwrap();
+    let mut report = empty_report();
+    peers.sync(&a.inner, &mut report);
+    assert_eq!(
+        conn.query_row("SELECT failures FROM peers", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(a.inner.store().peer_addresses().unwrap(), [addr]);
+    assert_eq!(report.peer_errors, Vec::<String>::new());
+}
+
+#[test]
+fn cached_peer_handshake_failure_is_reported() {
+    let a = device("A", 23);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let a_generation = generation(&a);
+    a.inner
+        .store()
+        .note_peer(
+            a_generation,
+            &WireDevice {
+                id: "phone".into(),
+                name: "Phone".into(),
+                platform: Platform::Android,
+            },
+            &addr.to_string(),
+            true,
+        )
+        .unwrap();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        drop(stream);
+    });
+    let peers = Peers::with_discovery(
+        Arc::downgrade(&a.inner),
+        fake(vec![]),
+        generation(&a),
+        false,
+        false,
+    )
+    .unwrap();
+    let mut report = empty_report();
+    peers.sync(&a.inner, &mut report);
+    assert_eq!(report.peer_errors.len(), 1);
+    assert_eq!(report.peers, 0);
+    server.join().unwrap();
+}
+
+#[test]
+fn relay_pull_storage_failure_stays_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let a = Dwell::open(path.to_string_lossy().into(), "A".into(), Platform::Linux).unwrap();
+    let relay = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", relay.server_addr().to_ip().unwrap());
+    let code = sync::encode_code(&[24; 32]);
+    a.set_sync_config(Some(SyncConfig {
+        server_url: Some(url),
+        sync_code: code.clone(),
+    }))
+    .unwrap();
+    let keys = Keys::derive(&code).unwrap();
+    let batch = Batch {
+        device: WireDevice {
+            id: "remote".into(),
+            name: "Phone".into(),
+            platform: Platform::Android,
+        },
+        spans: vec![],
+        filters: None,
+    };
+    let mut envelope = serde_json::to_value(keys.seal("remote", &batch)).unwrap();
+    envelope["cursor"] = 1.into();
+    let server = thread::spawn(move || {
+        relay
+            .recv()
+            .unwrap()
+            .respond(tiny_http::Response::from_string(
+                serde_json::json!({"batches": [envelope], "more": false, "head": 1}).to_string(),
+            ))
+            .unwrap();
+    });
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch("CREATE TRIGGER refuse_remote BEFORE INSERT ON devices WHEN NEW.id = 'remote' BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+    a.peers.lock().unwrap().running = Some(
+        Peers::with_discovery(
+            Arc::downgrade(&a.inner),
+            fake(vec![]),
+            generation(&a),
+            false,
+            false,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        a.sync_now().unwrap().relay_error,
+        Some(DwellError::Storage("disk full".into()))
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn changing_only_the_relay_keeps_the_running_lan_coordinator() {
+    let a = device("A", 25);
+    let peers = Peers::with_discovery(
+        Arc::downgrade(&a.inner),
+        fake(vec![]),
+        generation(&a),
+        false,
+        false,
+    )
+    .unwrap();
+    a.peers.lock().unwrap().running = Some(peers.clone());
+    for url in [Some("https://sync.example.com/".into()), Some("   ".into())] {
+        a.set_relay_url(url).unwrap();
+        let state = a.peers.lock().unwrap();
+        assert!(Arc::ptr_eq(state.running.as_ref().unwrap(), &peers));
+        assert_eq!(generation(&a), 1);
+    }
+    assert_eq!(a.sync_config().unwrap().unwrap().server_url, None);
 }

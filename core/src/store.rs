@@ -439,6 +439,40 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_relay_url(&mut self, server_url: Option<&str>) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [meta::SYNC_SERVER],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1)",
+            [meta::SYNC_CODE],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(DwellError::SyncNotConfigured);
+        }
+        if current.as_deref() == server_url {
+            return Ok(());
+        }
+        for (key, value) in [
+            (meta::SYNC_SERVER, server_url),
+            (meta::PUSHED_REV, None),
+            (meta::RELAY_PUSHED, None),
+            (meta::FILTERS_PUSHED, None),
+            (meta::PULL_CURSOR, None),
+        ] {
+            put_meta(&tx, key, value)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Moves `key` (`PUSHED_REV` or `PULL_CURSOR`) forward to `value`, unless
     /// the sync config changed since `generation`. Returns whether it wrote.
     pub fn advance_sync_position(
@@ -679,8 +713,8 @@ impl Store {
 
     pub fn peer_addresses(&self) -> Result<Vec<String>> {
         self.conn.execute(
-            "UPDATE peers SET last_addr = '' WHERE failures >= 5 OR last_synced_ms <= ?1",
-            [crate::now_ms() - 14 * 24 * 60 * 60 * 1000],
+            "UPDATE peers SET last_addr = '' WHERE (failures >= 5 AND last_synced_ms <= ?1) OR last_synced_ms <= ?2",
+            [crate::now_ms() - 24 * 60 * 60 * 1000, crate::now_ms() - 14 * 24 * 60 * 60 * 1000],
         )?;
         let mut stmt = self
             .conn
@@ -691,7 +725,7 @@ impl Store {
     }
 
     pub fn peer_failed(&self, generation: i64, addr: &str) -> Result<()> {
-        self.conn.execute("UPDATE peers SET failures = failures + 1, last_addr = CASE WHEN failures >= 4 THEN '' ELSE last_addr END WHERE last_addr = ?1 AND COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?2), 0) = ?3", params![addr, meta::SYNC_GENERATION, generation])?;
+        self.conn.execute("UPDATE peers SET failures = failures + 1, last_addr = CASE WHEN failures >= 4 AND last_synced_ms <= ?4 THEN '' ELSE last_addr END WHERE last_addr = ?1 AND COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?2), 0) = ?3", params![addr, meta::SYNC_GENERATION, generation, crate::now_ms() - 24 * 60 * 60 * 1000])?;
         Ok(())
     }
 
@@ -1254,6 +1288,13 @@ mod tests {
         store
             .note_peer(generation, &device, "127.0.0.1:7854", true)
             .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE peers SET last_synced_ms = ?1",
+                [crate::now_ms() - 25 * 60 * 60 * 1000],
+            )
+            .unwrap();
         for _ in 0..4 {
             store.peer_failed(generation, "127.0.0.1:7854").unwrap();
         }
@@ -1262,6 +1303,76 @@ mod tests {
         assert_eq!(store.peer_addresses().unwrap(), ["127.0.0.1:7854"]);
         store.peer_failed(generation, "127.0.0.1:7854").unwrap();
         assert_eq!(store.peer_addresses().unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn relay_changes_preserve_peers_account_generation_and_reset_only_relay_progress() {
+        let mut store = Store::open(":memory:", true).unwrap();
+        let code = crate::sync::encode_code(&[7; 32]);
+        store
+            .put_device(&store.device_id, "Desktop", Platform::Linux)
+            .unwrap();
+        store
+            .set_sync_config(Some((Some("https://old.example"), &code)))
+            .unwrap();
+        let generation = store.meta_i64(meta::SYNC_GENERATION).unwrap();
+        store
+            .note_peer(
+                generation,
+                &crate::sync::WireDevice {
+                    id: "phone".into(),
+                    name: "Phone".into(),
+                    platform: Platform::Android,
+                },
+                "127.0.0.1:7854",
+                true,
+            )
+            .unwrap();
+        let peers = store.peers().unwrap();
+        for url in [Some("https://new.example"), None] {
+            for key in [
+                meta::PUSHED_REV,
+                meta::RELAY_PUSHED,
+                meta::PULL_CURSOR,
+                meta::FILTERS_PUSHED,
+            ] {
+                store.set_meta(key, Some("17")).unwrap();
+            }
+            store.set_meta(meta::SITE_FILTERS, Some("kept")).unwrap();
+            store.set_relay_url(url).unwrap();
+            assert_eq!(
+                store.sync_config().unwrap(),
+                (Some((url.map(str::to_owned), code.clone())), 1)
+            );
+            assert_eq!(store.peers().unwrap(), peers);
+            assert_eq!(store.peer_addresses().unwrap(), ["127.0.0.1:7854"]);
+            assert_eq!(
+                store
+                    .conn
+                    .query_row(
+                        "SELECT account FROM devices WHERE id = ?1",
+                        [&store.device_id],
+                        |r| r.get::<_, String>(0)
+                    )
+                    .unwrap(),
+                "e44c35f296b205783c35f8bd45da5f74"
+            );
+            assert_eq!(
+                store.meta(meta::SITE_FILTERS).unwrap().as_deref(),
+                Some("kept")
+            );
+            for key in [
+                meta::PUSHED_REV,
+                meta::RELAY_PUSHED,
+                meta::PULL_CURSOR,
+                meta::FILTERS_PUSHED,
+            ] {
+                assert_eq!(store.meta(key).unwrap(), None);
+            }
+            store.set_meta(meta::PULL_CURSOR, Some("27")).unwrap();
+            store.set_relay_url(url).unwrap();
+            assert_eq!(store.meta_i64(meta::PULL_CURSOR).unwrap(), 27);
+        }
     }
 
     #[test]

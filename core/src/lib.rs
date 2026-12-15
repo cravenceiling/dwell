@@ -146,10 +146,10 @@ pub struct SyncReport {
     #[uniffi(default = [])]
     pub peer_errors: Vec<String>,
     #[uniffi(default = None)]
-    pub relay_error: Option<String>,
+    pub relay_error: Option<DwellError>,
 }
 
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, thiserror::Error, uniffi::Error)]
 pub enum DwellError {
     #[error("storage: {0}")]
     Storage(String),
@@ -565,6 +565,10 @@ impl Dwell {
         sync::new_code()
     }
 
+    pub fn check_sync_code(&self, code: String) -> Result<String, DwellError> {
+        sync::canonical_code(&code)
+    }
+
     pub fn sync_config(&self) -> Result<Option<SyncConfig>, DwellError> {
         let (config, _) = self.inner.store().sync_config()?;
         Ok(config.map(|(server_url, sync_code)| SyncConfig {
@@ -604,19 +608,25 @@ impl Dwell {
         Ok(())
     }
 
+    /// Changes this device's relay without restarting LAN sync or forgetting peers.
+    pub fn set_relay_url(&self, server_url: Option<String>) -> Result<(), DwellError> {
+        let server_url = server_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(sync::check_server_url)
+            .transpose()?;
+        // A relay already in flight must finish before its cursors are reset.
+        let _running = self.syncing.lock().unwrap_or_else(|p| p.into_inner());
+        self.inner.store().set_relay_url(server_url.as_deref())
+    }
+
     /// A call made while another is running waits for it, then runs.
     pub fn sync_now(&self) -> Result<SyncReport, DwellError> {
         let _running = self.syncing.lock().unwrap_or_else(|p| p.into_inner());
         let result = (|| {
             let (config, generation) = self.inner.store().sync_config()?;
             let (relay_url, code) = config.ok_or(DwellError::SyncNotConfigured)?;
-            let relay = relay_url
-                .map(|url| {
-                    sync::check_server_url(&url).and_then(|url| {
-                        sync::Keys::derive(&code).map(|keys| sync::Client::new(&url, keys))
-                    })
-                })
-                .transpose()?;
             let mut report = SyncReport {
                 peers: 0,
                 peer_errors: vec![],
@@ -654,20 +664,22 @@ impl Dwell {
             if let Some(peers) = peers {
                 peers.sync(&self.inner, &mut report);
             }
-            if let Some(client) = relay {
+            if let Some(url) = relay_url {
                 if self.inner.store().meta_i64(store::meta::SYNC_GENERATION)? != generation {
                     report.finished_at_ms = now_ms();
                     return Ok(report);
                 }
                 // Learn relay filters before forwarding any activity to it.
                 let result = (|| {
+                    let url = sync::check_server_url(&url)?;
+                    let client = sync::Client::new(&url, sync::Keys::derive(&code)?);
                     let (pulled, skipped) = self.pull(&client, generation)?;
                     report.pulled_spans += pulled;
                     report.skipped_batches = skipped;
                     report.pushed_spans += self.push(&client, generation)?;
                     Ok::<(), DwellError>(())
                 })();
-                report.relay_error = result.err().map(|error| error.to_string());
+                report.relay_error = result.err();
             }
             report.finished_at_ms = now_ms();
             Ok(report)
@@ -731,6 +743,27 @@ impl Drop for Dwell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_code_validation_returns_the_canonical_code_without_joining() {
+        let dwell = Dwell::open(":memory:".into(), "Desktop".into(), Platform::Linux).unwrap();
+        let code = "0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3M-QC3F";
+        assert_eq!(
+            dwell
+                .check_sync_code(code.to_lowercase().replace('-', " "))
+                .unwrap(),
+            code
+        );
+        assert_eq!(
+            dwell.check_sync_code("WIFI:T:WPA;S:Network;P:password;;".into()),
+            Err(DwellError::InvalidSyncCode)
+        );
+        assert_eq!(dwell.sync_config().unwrap(), None);
+        assert_eq!(
+            dwell.set_relay_url(None),
+            Err(DwellError::SyncNotConfigured)
+        );
+    }
 
     #[test]
     fn an_offline_device_pulls_filters_before_its_first_upload() {
@@ -863,7 +896,10 @@ mod tests {
                 matches!(m.sync_client(), Err(DwellError::InvalidArgument(_))),
                 "{refused}"
             );
-            assert!(matches!(m.sync_now(), Err(DwellError::InvalidArgument(_))));
+            assert!(matches!(
+                m.sync_now().unwrap().relay_error,
+                Some(DwellError::InvalidArgument(_))
+            ));
         }
         for (stored, dialed) in [
             ("http://localhost:8787", "http://127.0.0.1:8787"),
