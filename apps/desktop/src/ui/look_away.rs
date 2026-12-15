@@ -7,6 +7,8 @@ use std::time::Duration;
 pub struct LookAway {
     pub until_ms: i64,
     pub now_ms: i64,
+    /// Cleared on hide so the countdown freezes through the fade-out instead of jumping to 0:00.
+    pub ticking: bool,
     pub shared: Arc<Shared>,
 }
 
@@ -26,7 +28,7 @@ impl LookAway {
     }
 
     pub fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
-        if self.until_ms == 0 {
+        if !self.ticking {
             return false;
         }
         let now = crate::platform::now_ms();
@@ -109,6 +111,7 @@ mod tests {
             LookAway {
                 until_ms: 15_000,
                 now_ms: 0,
+                ticking: true,
                 shared: shared.clone(),
             },
             view,
@@ -158,7 +161,7 @@ mod tests {
         });
         rt.frame(0.1);
         assert_eq!(shared.breaks.lock().unwrap().skip(1_205_000), None);
-        rt.state.until_ms = 0;
+        rt.state.ticking = false;
         rt.state.now_ms = 0;
         assert!(!rt.state.poll(0.0, &mut Tx::default()));
         assert_eq!(rt.state.now_ms, 0);

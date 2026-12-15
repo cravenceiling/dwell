@@ -112,7 +112,10 @@ pub fn load(d: &mut Dash, tx: &mut Tx) {
         d.settings.working = false;
         d.settings.error = None;
         d.settings.autostart = autostart.map(|on| Autostart { on, note: None });
+        // A half that loaded on an earlier open keeps its state, so a retry for the other half
+        // can't discard an edit or overwrite a save still in flight.
         match config {
+            _ if d.settings.config.is_some() => {}
             Ok(config) => {
                 d.shared.sync.lock().unwrap().configured = config.is_some();
                 d.settings.sync = d.shared.sync.lock().unwrap().view();
@@ -122,6 +125,7 @@ pub fn load(d: &mut Dash, tx: &mut Tx) {
             Err(error) => d.settings.error = Some(error),
         }
         match breaks {
+            _ if d.settings.breaks.is_some() => {}
             Ok(breaks) => d.settings.breaks = Some(breaks),
             Err(error) => d.settings.error = Some(error),
         }

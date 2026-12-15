@@ -69,6 +69,7 @@ impl Shared {
                     overlay.update(move |s, tx| {
                         s.until_ms = until_ms;
                         s.now_ms = platform::now_ms();
+                        s.ticking = true;
                         tx.wake_after(Duration::from_secs(1));
                     });
                     overlay.fade_in(Duration::from_millis(300));
@@ -79,7 +80,7 @@ impl Shared {
             }
             Some(Action::Hide) => {
                 for overlay in ui.look_away.get().into_iter().flatten() {
-                    overlay.update(|s, _| s.until_ms = 0);
+                    overlay.update(|s, _| s.ticking = false);
                     overlay.fade_out(Duration::from_millis(400));
                 }
             }
@@ -229,6 +230,7 @@ pub fn run(opts: Opts) -> ExitCode {
         .init(move || LookAway {
             until_ms: 15_000,
             now_ms: 0,
+            ticking: false,
             shared: late.get().unwrap().clone(),
         })
     };
@@ -483,6 +485,7 @@ pub fn run(opts: Opts) -> ExitCode {
                         LookAway {
                             until_ms: 0,
                             now_ms: 0,
+                            ticking: false,
                             shared: shared.clone(),
                         },
                     );

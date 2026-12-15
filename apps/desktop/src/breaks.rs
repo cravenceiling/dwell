@@ -288,6 +288,24 @@ mod tests {
             })
         );
     }
+    #[test]
+    fn one_ms_back_during_break_hides() {
+        let mut b = enabled();
+        present(&mut b, 0, 1_199_999);
+        assert_eq!(
+            b.tick(1_200_000),
+            Some(Action::Show {
+                until_ms: 1_220_000
+            })
+        );
+        assert_eq!(b.tick(1_199_999), Some(Action::Hide));
+        assert_eq!(
+            b.state,
+            State::Counting {
+                since_ms: 1_199_999
+            }
+        );
+    }
     #[cfg(target_os = "linux")]
     #[test]
     fn pause_uses_collector_away_override() {
@@ -301,6 +319,10 @@ mod tests {
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
             return;
         }
         for (resume, since_ms) in [(609_999, 0), (610_000, 610_000)] {
