@@ -18,6 +18,7 @@ pub struct SyncState {
     pub generation: u64,
     pub last: Option<LastSync>,
     pub configured: bool,
+    pub devices: Vec<dwell_core::PeerInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +90,7 @@ pub fn run(shared: &Arc<Shared>, trigger: Trigger) {
             s.resync_when_done = false;
             again
         };
+        refresh_devices(&shared);
         broadcast(&shared);
         // A failed pull can still have changed local data before it failed.
         if let Some(ui) = shared.ui.get() {
@@ -107,6 +109,63 @@ pub fn run(shared: &Arc<Shared>, trigger: Trigger) {
     });
 }
 
+pub fn refresh_devices(shared: &Arc<Shared>) -> bool {
+    let generation = shared.sync.lock().unwrap().generation;
+    let devices = match shared.store.nearby_devices() {
+        Ok(devices) => devices,
+        Err(error) => {
+            eprintln!("dwell: load nearby devices: {error}");
+            return false;
+        }
+    };
+    let mut state = shared.sync.lock().unwrap();
+    if state.generation != generation {
+        return false;
+    }
+    let appeared = devices.iter().any(|peer| {
+        peer.nearby
+            && !state
+                .devices
+                .iter()
+                .any(|old| old.device_id == peer.device_id && old.nearby)
+    });
+    let changed = state.devices != devices;
+    state.devices = devices;
+    drop(state);
+    if changed {
+        broadcast(shared);
+    }
+    appeared
+}
+
+pub fn join_code(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if !value.contains("://") {
+        return Ok(value.to_owned());
+    }
+    let invalid = || "That join link isn't valid. Copy the sync code or link again.".to_owned();
+    let url = url::Url::parse(value).map_err(|_| invalid())?;
+    if url.scheme() != "dwell"
+        || url.host_str() != Some("join")
+        || !url.path().is_empty()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    let pairs: Vec<_> = url.query_pairs().collect();
+    if pairs.iter().filter(|(key, _)| key == "v").count() != 1
+        || !pairs.iter().any(|(key, v)| key == "v" && v == "1")
+        || pairs.iter().filter(|(key, _)| key == "code").count() != 1
+    {
+        return Err(invalid());
+    }
+    pairs
+        .into_iter()
+        .find(|(key, code)| key == "code" && !code.trim().is_empty())
+        .map(|(_, code)| code.trim().to_owned())
+        .ok_or_else(invalid)
+}
+
 pub fn configure(
     shared: &Arc<Shared>,
     server: String,
@@ -115,13 +174,18 @@ pub fn configure(
 ) {
     let shared = shared.clone();
     std::thread::spawn(move || {
-        let result = shared
-            .store
-            .set_sync_config(Some(SyncConfig {
-                server_url: Some(server.trim().trim_end_matches('/').to_owned()),
-                sync_code: code.trim().to_owned(),
-            }))
-            .map_err(|e| crate::format::error("save sync settings", &e));
+        let result = (|| {
+            shared
+                .store
+                .set_sync_config(Some(SyncConfig {
+                    server_url: {
+                        let server = server.trim().trim_end_matches('/');
+                        (!server.is_empty()).then(|| server.to_owned())
+                    },
+                    sync_code: join_code(&code)?,
+                }))
+                .map_err(|e| crate::format::error("save sync settings", &e))
+        })();
         if result.is_ok() {
             let config = shared
                 .store
@@ -132,6 +196,7 @@ pub fn configure(
                 s.generation += 1;
                 s.configured = true;
                 s.last = None;
+                s.devices.clear();
                 s.resync_when_done = s.running;
             }
             if let Ok(config) = config {
@@ -169,6 +234,7 @@ pub fn turn_off(shared: &Arc<Shared>, done: impl FnOnce(Result<(), String>) + Se
                 s.generation += 1;
                 s.configured = false;
                 s.last = None;
+                s.devices.clear();
                 s.resync_when_done = false;
             }
             publish_config(&shared, None);
@@ -187,8 +253,11 @@ fn publish_config(shared: &Arc<Shared>, config: Option<SyncConfig>) {
 pub fn broadcast(shared: &Arc<Shared>) {
     if let Some(ui) = shared.ui.get() {
         // Read when the update runs so racing worker notifications cannot regress a view.
-        ui.dash
-            .update(|d, _| d.settings.sync = d.shared.sync.lock().unwrap().view());
+        ui.dash.update(|d, _| {
+            let state = d.shared.sync.lock().unwrap();
+            d.settings.sync = state.view();
+            d.settings.devices = state.devices.clone();
+        });
         ui.panel
             .update(|p, _| p.sync = p.shared.sync.lock().unwrap().view());
     }
@@ -209,12 +278,16 @@ mod tests {
     struct Fake {
         config: Mutex<Option<SyncConfig>>,
         calls: AtomicUsize,
+        devices: Mutex<Vec<dwell_core::PeerInfo>>,
         started: mpsc::Sender<usize>,
         release: Mutex<mpsc::Receiver<()>>,
         fail_off: AtomicBool,
         fail_run: AtomicBool,
     }
     impl Store for Fake {
+        fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, dwell_core::DwellError> {
+            Ok(self.devices.lock().unwrap().clone())
+        }
         fn site_filters(&self) -> Result<Vec<String>, DwellError> {
             Ok(vec![])
         }
@@ -305,6 +378,7 @@ mod tests {
                 sync_code: "old-code".into(),
             })),
             calls: AtomicUsize::new(0),
+            devices: Mutex::default(),
             started,
             release: Mutex::new(wait),
             fail_off: AtomicBool::new(false),
@@ -321,6 +395,71 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
     }
+    #[test]
+    fn pasted_join_links_accept_only_version_one_and_one_code() {
+        assert_eq!(join_code("  plain-code ").unwrap(), "plain-code");
+        assert_eq!(
+            join_code("dwell://join?v=1&code=ABCD%2DEFGH").unwrap(),
+            "ABCD-EFGH"
+        );
+        for value in [
+            "https://join?v=1&code=abc",
+            "dwell://join?v=2&code=abc",
+            "dwell://join?v=1&code=",
+            "dwell://join?v=1&code=a&code=b",
+            "dwell://join?code=abc",
+            "dwell://join/other?v=1&code=abc",
+        ] {
+            assert!(join_code(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn joining_without_a_relay_saves_the_pasted_links_code() {
+        let (s, f, started, release) = fake();
+        let (done, result) = mpsc::channel();
+        configure(
+            &s,
+            "   ".into(),
+            "dwell://join?v=1&code=new-code".into(),
+            move |r| done.send(r).unwrap(),
+        );
+        result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            f.sync_config().unwrap(),
+            Some(SyncConfig {
+                server_url: None,
+                sync_code: "new-code".into()
+            })
+        );
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        release.send(()).unwrap();
+        wait_idle(&s);
+    }
+
+    #[test]
+    fn a_new_nearby_device_triggers_once_until_it_leaves() {
+        let (s, f, _, _) = fake();
+        let peer = dwell_core::PeerInfo {
+            device_id: "phone".into(),
+            name: "Phone".into(),
+            platform: dwell_core::Platform::Android,
+            last_seen_ms: 1000,
+            last_synced_ms: 1000,
+            nearby: true,
+        };
+        f.devices.lock().unwrap().push(peer);
+        assert!(refresh_devices(&s));
+        assert!(!refresh_devices(&s));
+        f.devices.lock().unwrap()[0].nearby = false;
+        assert!(!refresh_devices(&s));
+        f.devices.lock().unwrap()[0].nearby = true;
+        assert!(refresh_devices(&s));
+    }
+
     #[test]
     fn duplicate_runs_queue_one_resync() {
         let (s, f, started, release) = fake();

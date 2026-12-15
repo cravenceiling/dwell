@@ -142,7 +142,7 @@ On Linux, left-click the hourglass tray icon to show Today, its wall-clock total
 
 A second Linux launch forwards its activation token and whether to show the dashboard to the running process. Demo uses a separate instance name. On macOS, reopening the app opens the retained dashboard.
 
-The dashboard refreshes every 30 seconds. Automatic sync runs after 10 seconds, then every 5 minutes. Demo data covers 28 October 2026 and four earlier Wednesdays; other days are empty.
+The dashboard refreshes every 30 seconds. Automatic sync runs after 10 seconds, then every 5 minutes, and when another device appears nearby. Demo data covers 28 October 2026 and four earlier Wednesdays; other days are empty.
 
 ## Day view
 
@@ -265,7 +265,9 @@ Snapshots render every dashboard, settings, panel and fatal scene offscreen into
 
 ## Local network sync
 
-Devices sharing a sync code discover each other on the home LAN without a relay URL. The desktop hosts and connects while Dwell is running, including when its windows are closed. An optional relay URL lets a device forward data across networks.
+In Settings, choose Create Sync Code or Join and paste a code or `dwell://join?v=1&code=<code>` link from another device. Show QR Code lets a phone join by scanning. The Devices list shows nearby devices and when others were last seen.
+
+Devices sharing a sync code discover each other on the home LAN without a relay URL. The desktop hosts and connects while Dwell is running, including when its windows are closed. Expand Relay server (optional) to sync across networks through your own relay. Clear its address to use LAN only. The last sync shows LAN and relay status separately; sent and received counts include both.
 
 On macOS, allow the Local Network prompt so other devices can find and connect to Dwell. If it was denied, enable Dwell under System Settings > Privacy & Security > Local Network. The app declares `_dwell-sync._tcp` in `NSBonjourServices` and explains the use in `NSLocalNetworkUsageDescription`.
 

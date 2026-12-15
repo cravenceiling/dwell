@@ -29,7 +29,7 @@ fn off(d: &mut Dash) {
     d.settings.config = Some(None);
     d.settings.breaks = Some(Default::default());
     d.settings.filters = Some(Vec::new());
-    d.settings.server = TextEdit::new("https://sync.example.com");
+    d.settings.server = TextEdit::new("");
     d.settings.autostart = None;
     d.settings.safari = None;
 }
@@ -44,14 +44,38 @@ const CODE: &str = "7KQ2-M3XP-R2D9-WF4H-B8TN-C6JV-Q1ZE-HY5G-4MRA-T0VD-9XKP-E3NW-
 /// Hidden Sites is the last section, below the sheet's fold at the test window's height.
 fn scroll_down(rt: &mut Runtime<Dash>) {
     let (x, y) = rt.find("settings").unwrap();
-    rt.wheel(x, y, -1_000.0);
+    rt.wheel(x, y, -10_000.0);
     rt.frame(0.0);
 }
 fn click(rt: &mut Runtime<Dash>, key: &str) {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    for _ in 0..20 {
+        let target = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"));
+        if target.visible[3] >= target.rect[3] - 0.5 {
+            break;
+        }
+        let (x, y) = rt.find("settings-body").unwrap();
+        rt.wheel(x, y, if target.rect[1] < y { 90.0 } else { -90.0 });
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    let target = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap();
+    assert!(
+        target.visible[3] >= target.rect[3] - 0.5,
+        "{key} is clipped: {target:?}"
+    );
+    let (x, y) = rt.find(key).unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     for _ in 0..30 {
@@ -141,6 +165,7 @@ fn cancel_join_retains_text_and_error() {
 fn save_server_only_appears_for_a_changed_value() {
     let mut rt = runtime(on, true);
     assert!(rt.find("save-server").is_none());
+    click(&mut rt, "relay-toggle");
     rt.update(|d, _| {
         d.settings
             .server
@@ -194,9 +219,9 @@ fn copy_feedback_expires_after_1500_ms() {
 fn last_sync_uses_absolute_local_time_for_success_and_failure() {
     for (name, scene) in crate::scenes::DASH {
         let expected = match *name {
-            "settings-on" => "At 14:32 · 18 sent, 342 received",
+            "settings-on" => "At 14:32 · 18 sent, 342 received total",
             "settings-failed" => {
-                "Failed at 14:32. Couldn't reach the sync server or read its answer. Check the address and your connection."
+                "At 14:32 · Couldn't reach the sync server or read its answer. Check the address and your connection."
             }
             _ => continue,
         };
@@ -246,6 +271,9 @@ struct FailOnce {
 }
 
 impl crate::store::Store for FailOnce {
+    fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, dwell_core::DwellError> {
+        Ok(vec![])
+    }
     fn site_filters(&self) -> Result<Vec<String>, dwell_core::DwellError> {
         if self.fail_filters && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Err(dwell_core::DwellError::Storage("locked".into()));
@@ -340,7 +368,8 @@ fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
         assert_eq!(rt.state.settings.breaks.is_some(), !fail_breaks);
         assert_eq!(rt.state.settings.filters, Some(vec![]));
         assert_eq!(rt.find("break-reminder").is_some(), !fail_breaks);
-        assert_eq!(rt.find("server").is_some(), fail_breaks);
+        assert!(rt.find("server").is_none(), "relay stays collapsed");
+        assert_eq!(rt.find("create-code").is_some(), fail_breaks);
         assert!(
             !format!("{:?}", rt.elements()).contains("Loading"),
             "no spinner after a failed load"
@@ -479,4 +508,133 @@ fn a_filter_load_failure_keeps_sync_settings_and_has_its_own_message() {
     rt.update(open);
     assert_eq!(rt.state.settings.filters, Some(vec![]));
     assert_eq!(rt.state.settings.filter_error, None);
+}
+
+#[test]
+fn create_and_join_need_no_server() {
+    let mut rt = runtime(off, true);
+    assert!(rt.find("server").is_none());
+    for key in ["create-code", "begin-join"] {
+        let e = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap();
+        assert!(e.focusable && !e.inert);
+    }
+    click(&mut rt, "begin-join");
+    rt.update(|d, _| {
+        d.settings
+            .join
+            .as_mut()
+            .unwrap()
+            .replace_text(format!("dwell://join?v=1&code={CODE}"))
+    });
+    rt.frame(0.0);
+    let join = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("join"))
+        .unwrap();
+    assert!(join.focusable && !join.inert);
+    assert_eq!(
+        sync::join_code(&rt.state.settings.join.as_ref().unwrap().text).unwrap(),
+        CODE
+    );
+}
+
+#[test]
+fn relay_can_be_cleared_and_validates_only_when_set() {
+    let mut rt = runtime(on, true);
+    assert!(rt.find("server").is_none());
+    click(&mut rt, "relay-toggle");
+    rt.update(|d, _| d.settings.server.replace_text(""));
+    rt.frame(0.0);
+    assert!(valid_server(&rt.state.settings));
+    assert!(rt.find("save-server").is_some());
+    assert!(rt.find("server-problem").is_none());
+    rt.update(|d, _| d.settings.server.replace_text("ftp://x"));
+    rt.frame(0.0);
+    assert!(!valid_server(&rt.state.settings));
+    assert!(rt.find("server-problem").is_some());
+}
+
+#[test]
+fn qr_dialog_opens_and_closes_at_the_minimum_window_size() {
+    let mut rt = runtime(on, true);
+    click(&mut rt, "show-qr");
+    let image = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("sync-qr"))
+        .unwrap();
+    assert_eq!(image.fill, Color::WHITE);
+    assert!(image.rect[2] > 200.0);
+    assert_eq!(image.rect, image.visible);
+    click(&mut rt, "close-qr");
+    assert!(!rt.state.settings.show_qr);
+    assert!(rt.find("sync-qr").is_none());
+}
+
+#[test]
+fn nearby_offline_and_waiting_states_use_literal_contact_times() {
+    let mut rt = runtime(
+        crate::scenes::DASH
+            .iter()
+            .find(|(name, _)| *name == "settings-on")
+            .unwrap()
+            .1,
+        true,
+    );
+    let elements = format!("{:?}", rt.elements());
+    assert!(elements.contains("Nearby, synced 2 min ago"));
+    assert!(elements.contains("Last seen Tue"));
+    assert!(elements.contains("LAN: 1 device synced"));
+    assert!(elements.contains("Relay: off"));
+    rt.update(|d, _| {
+        d.settings.devices.clear();
+        d.settings.sync.last = None;
+    });
+    rt.frame(0.0);
+    assert!(rt.find("no-nearby").is_some());
+    assert!(rt.find("settings-error").is_none());
+}
+
+#[test]
+fn peer_errors_leave_the_lan_result_and_relay_status_visible() {
+    let rt = runtime(
+        crate::scenes::DASH
+            .iter()
+            .find(|(name, _)| *name == "settings-peer-error")
+            .unwrap()
+            .1,
+        true,
+    );
+    let elements = format!("{:?}", rt.elements());
+    assert!(elements.contains("LAN: 1 device synced"));
+    assert!(elements.contains("Relay: off"));
+    assert!(elements.contains("peer refused the sync code"));
+}
+
+#[test]
+fn every_settings_control_can_be_reached_at_the_minimum_size() {
+    let mut rt = runtime(
+        crate::scenes::DASH
+            .iter()
+            .find(|(name, _)| *name == "settings-on")
+            .unwrap()
+            .1,
+        true,
+    );
+    click(&mut rt, "relay-toggle");
+    click(&mut rt, "break-reminder");
+    scroll_down(&mut rt);
+    click(&mut rt, "break-every-trigger");
+    click(&mut rt, "option1");
+    click(&mut rt, "turn-off");
+    click(&mut rt, "cancel-off");
+    click(&mut rt, "show-qr");
+    click(&mut rt, "close-qr");
+    click(&mut rt, "settings-done");
+    assert_eq!(rt.state.overlay, Overlay::None);
 }

@@ -15,6 +15,7 @@ pub trait Store: Send + Sync {
     fn sync_config(&self) -> Result<Option<SyncConfig>, DwellError>;
     fn set_sync_config(&self, config: Option<SyncConfig>) -> Result<(), DwellError>;
     fn sync_now(&self) -> Result<SyncReport, DwellError>;
+    fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, DwellError>;
     fn break_reminder(&self) -> Result<dwell_core::BreakReminder, DwellError>;
     fn set_break_reminder(&self, config: dwell_core::BreakReminder) -> Result<(), DwellError>;
     fn goals(&self) -> Result<Vec<Goal>, DwellError>;
@@ -22,6 +23,9 @@ pub trait Store: Send + Sync {
 }
 
 impl Store for Dwell {
+    fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, DwellError> {
+        Dwell::nearby_devices(self)
+    }
     fn site_filters(&self) -> Result<Vec<String>, DwellError> {
         Dwell::site_filters(self)
     }
@@ -64,6 +68,9 @@ impl Store for Dwell {
 }
 
 impl Store for Demo {
+    fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, DwellError> {
+        Ok(vec![])
+    }
     fn site_filters(&self) -> Result<Vec<String>, DwellError> {
         Ok(self.filters.lock().unwrap().clone())
     }
