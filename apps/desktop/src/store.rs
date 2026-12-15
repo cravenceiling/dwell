@@ -12,6 +12,11 @@ pub trait Store: Send + Sync {
     fn day(&self, query: DayQuery) -> Result<DayDetail, DwellError>;
     fn summary(&self, query: SummaryQuery) -> Result<Summary, DwellError>;
     fn new_sync_code(&self) -> String;
+    fn check_sync_code(&self, code: String) -> Result<String, DwellError>;
+    fn set_relay_url(&self, url: Option<String>) -> Result<(), DwellError>;
+    fn start_peers(&self) -> Result<(), DwellError> {
+        Ok(())
+    }
     fn sync_config(&self) -> Result<Option<SyncConfig>, DwellError>;
     fn set_sync_config(&self, config: Option<SyncConfig>) -> Result<(), DwellError>;
     fn sync_now(&self) -> Result<SyncReport, DwellError>;
@@ -23,6 +28,15 @@ pub trait Store: Send + Sync {
 }
 
 impl Store for Dwell {
+    fn check_sync_code(&self, code: String) -> Result<String, DwellError> {
+        Dwell::check_sync_code(self, code)
+    }
+    fn set_relay_url(&self, url: Option<String>) -> Result<(), DwellError> {
+        Dwell::set_relay_url(self, url)
+    }
+    fn start_peers(&self) -> Result<(), DwellError> {
+        Dwell::start_peers(self, true)
+    }
     fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, DwellError> {
         Dwell::nearby_devices(self)
     }
@@ -68,6 +82,22 @@ impl Store for Dwell {
 }
 
 impl Store for Demo {
+    fn check_sync_code(&self, code: String) -> Result<String, DwellError> {
+        Dwell::open(
+            ":memory:".into(),
+            "Demo".into(),
+            dwell_core::Platform::Linux,
+        )?
+        .check_sync_code(code)
+    }
+    fn set_relay_url(&self, url: Option<String>) -> Result<(), DwellError> {
+        let mut config = self.sync.lock().unwrap();
+        config
+            .as_mut()
+            .ok_or(DwellError::SyncNotConfigured)?
+            .server_url = url;
+        Ok(())
+    }
     fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, DwellError> {
         Ok(vec![])
     }
@@ -104,7 +134,7 @@ impl Store for Demo {
         Ok(Demo::summary(self, query))
     }
     fn new_sync_code(&self) -> String {
-        "7KQ2-M3XP-R2D9-WF4H-B8TN-C6JV-Q1ZE-HY5G-4MRA-T0VD-9XKP-E3NW-J7FB-2QHS".into()
+        "0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3G-E1R7-0W3M-QC3F".into()
     }
     fn sync_config(&self) -> Result<Option<SyncConfig>, DwellError> {
         Ok(self.sync.lock().unwrap().clone())

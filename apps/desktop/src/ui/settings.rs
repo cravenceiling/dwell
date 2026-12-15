@@ -73,7 +73,13 @@ impl Prefs {
     }
 
     pub fn apply_config(&mut self, config: Option<SyncConfig>) {
-        if self.config.as_ref() != Some(&config) {
+        if self
+            .config
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(|c| &c.sync_code)
+            != config.as_ref().map(|c| &c.sync_code)
+        {
             self.reveal_code = false;
             self.show_qr = false;
             self.devices.clear();
@@ -101,6 +107,7 @@ impl Prefs {
 /// Every way into Settings goes through here, so it never shows before the saved state.
 pub fn open(d: &mut Dash, tx: &mut Tx) {
     d.overlay = Overlay::Settings;
+    d.settings.show_qr = false;
     load(d, tx);
 }
 
@@ -340,7 +347,7 @@ enum Action {
     Off,
 }
 
-fn act(d: &mut Dash, action: Action) {
+fn act(d: &mut Dash, action: Action, tx: &mut Tx) {
     if d.settings.working {
         return;
     }
@@ -360,6 +367,39 @@ fn act(d: &mut Dash, action: Action) {
         },
         _ => String::new(),
     };
+    if matches!(action, Action::Save) {
+        d.settings.working = true;
+        d.settings.error = None;
+        let shared = d.shared.clone();
+        let server = d.settings.server.text.trim().to_owned();
+        let save = move || {
+            shared
+                .store
+                .set_relay_url((!server.is_empty()).then_some(server))
+                .and_then(|()| shared.store.sync_config())
+                .map_err(|e| crate::format::error("save relay", &e))
+        };
+        let saved = |d: &mut Dash, result: Result<Option<SyncConfig>, String>, _: &mut Tx| {
+            d.settings.working = false;
+            match result {
+                Ok(config) => {
+                    d.settings.apply_config(config);
+                    if d.shared.ui.get().is_some() {
+                        sync::run(&d.shared, Trigger::Manual);
+                    }
+                }
+                Err(error) => d.settings.error = Some(error),
+            }
+            true
+        };
+        match d.shared.ui.get() {
+            Some(ui) => crate::jobs::spawn(ui.dash.clone(), save, saved),
+            None => {
+                saved(d, save(), tx);
+            }
+        }
+        return;
+    }
     let Some(ui) = d.shared.ui.get() else {
         return;
     };
@@ -379,11 +419,10 @@ fn act(d: &mut Dash, action: Action) {
             }
         })
     };
-    let server = d.settings.server.text.clone();
     match action {
         Action::Create => sync::create(&d.shared, String::new(), done),
         Action::Join => sync::configure(&d.shared, String::new(), code, done),
-        Action::Save => sync::configure(&d.shared, server, code, done),
+        Action::Save => unreachable!(),
         Action::Off => sync::turn_off(&d.shared, done),
     }
 }
@@ -485,7 +524,7 @@ fn last_sync(p: &Prefs, k: &Kit, tz: &TimeZone) -> El {
     } else {
         match &p.sync.last {
             Some(LastSync::Ok { report, .. }) => match &report.relay_error {
-                Some(_) => "Relay: couldn't sync. Check the relay URL and server.".into(),
+                Some(error) => format!("Relay: {}", crate::format::user_message(error)),
                 None => "Relay: synced".into(),
             },
             Some(LastSync::Failed { .. }) => "Relay: result unavailable".into(),
@@ -503,12 +542,18 @@ fn last_sync(p: &Prefs, k: &Kit, tz: &TimeZone) -> El {
     if let Some(LastSync::Ok { report, .. }) = &p.sync.last {
         for (index, error) in report.peer_errors.iter().enumerate() {
             content = content.child(
-                text(format!("Nearby device: {error}. Dwell will try again."))
-                    .key(format!("peer-error-{index}"))
-                    .font(font::BODY)
-                    .color(k.c.warning.fg)
-                    .wrap()
-                    .w_full(),
+                text(if error.starts_with("storage:") {
+                    "Dwell couldn't save nearby device data. Try again."
+                } else if error == "peer refused the sync code" {
+                    "A nearby device uses a different sync code."
+                } else {
+                    "Couldn't finish syncing with a nearby device. Dwell will try again."
+                })
+                .key(format!("peer-error-{index}"))
+                .font(font::BODY)
+                .color(k.c.warning.fg)
+                .wrap()
+                .w_full(),
             );
         }
     }
@@ -619,6 +664,12 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                         .on_press_tx(copy)
                         .build(k)
                         .key("copy-code"),
+                    )
+                    .child(
+                        Button::new("Show QR Code")
+                            .on_press(|d: &mut Dash| d.settings.show_qr = true)
+                            .build(k)
+                            .key("show-qr"),
                     ),
             );
             if p.reveal_code {
@@ -631,15 +682,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                         .w_full(),
                 );
             }
-            form = form
-                .child(
-                    Button::new("Show QR Code")
-                        .variant(ButtonVariant::Submit)
-                        .on_press(|d: &mut Dash| d.settings.show_qr = true)
-                        .build(k)
-                        .key("show-qr"),
-                )
-                .child(last_sync(p, k, &d.shared.tz));
+            form = form.child(last_sync(p, k, &d.shared.tz));
             let now = if d.shared.demo {
                 match &p.sync.last {
                     Some(LastSync::Ok { at, .. } | LastSync::Failed { at, .. }) => {
@@ -673,20 +716,31 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                                 "Nearby, synced just now".into()
                             } else if minutes < 60 {
                                 format!("Nearby, synced {minutes} min ago")
-                            } else {
+                            } else if minutes < 1440 {
                                 format!("Nearby, synced {} hr ago", minutes / 60)
+                            } else {
+                                format!("Nearby, synced {} days ago", minutes / 1440)
                             }
                         }
                     } else if peer.last_seen_ms == 0 {
                         "Not nearby yet".into()
                     } else {
-                        format!(
-                            "Last seen {}",
-                            Timestamp::from_millisecond(peer.last_seen_ms)
-                                .unwrap()
-                                .to_zoned(d.shared.tz.clone())
-                                .strftime("%a")
-                        )
+                        let seen = Timestamp::from_millisecond(peer.last_seen_ms)
+                            .unwrap()
+                            .to_zoned(d.shared.tz.clone());
+                        let today = Timestamp::from_millisecond(now)
+                            .unwrap()
+                            .to_zoned(d.shared.tz.clone())
+                            .date();
+                        let days = today.since(seen.date()).unwrap().get_days();
+                        let label = if days == 0 {
+                            format!("today {}", seen.strftime("%H:%M"))
+                        } else if (1..7).contains(&days) {
+                            seen.strftime("%a").to_string()
+                        } else {
+                            seen.strftime("%Y-%m-%d").to_string()
+                        };
+                        format!("Last seen {label}")
                     }
                 };
                 devices = devices.child(
@@ -745,7 +799,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                         .placeholder("https://sync.example.com").width(None)
                         .invalid(problem.is_some()).disabled(p.working)
                         .on_edit(|d: &mut Dash| &mut d.settings.server)
-                        .on_submit(|d: &mut Dash, _| act(d, Action::Save))
+                        .on_submit(|d: &mut Dash, tx| act(d, Action::Save, tx))
                         .build(k).key("server")));
                 if let Some(problem) = problem {
                     form = form.child(
@@ -761,7 +815,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                     form = form.child(
                         Button::new("Save Relay")
                             .disabled(!valid_server(p) || p.working)
-                            .on_press(|d: &mut Dash| act(d, Action::Save))
+                            .on_press_tx(|d: &mut Dash, tx| act(d, Action::Save, tx))
                             .build(k)
                             .key("save-server"),
                     );
@@ -817,9 +871,9 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                                 .color(k.c.text_base)
                                 .caret(k.c.text_base, k.selection())
                                 .on_edit(|d: &mut Dash| d.settings.join.as_mut().unwrap())
-                                .on_input_key(|d: &mut Dash, event, _| {
+                                .on_input_key(|d: &mut Dash, event, tx| {
                                     if event.key == rune::Key::Enter {
-                                        act(d, Action::Join);
+                                        act(d, Action::Join, tx);
                                         true
                                     } else {
                                         false
@@ -843,7 +897,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                             Button::new("Join")
                                 .variant(ButtonVariant::Submit)
                                 .disabled(join.text.trim().is_empty() || p.working)
-                                .on_press(|d: &mut Dash| act(d, Action::Join))
+                                .on_press_tx(|d: &mut Dash, tx| act(d, Action::Join, tx))
                                 .build(k)
                                 .key("join")
                                 .default_button(),
@@ -866,7 +920,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                         Button::new("Create Sync Code")
                             .variant(ButtonVariant::Submit)
                             .disabled(p.working)
-                            .on_press(|d: &mut Dash| act(d, Action::Create))
+                            .on_press_tx(|d: &mut Dash, tx| act(d, Action::Create, tx))
                             .build(k)
                             .key("create-code"),
                     ),
@@ -1143,7 +1197,10 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
         .child(
             row().w_full().padding(14.0).child(el().grow(1.0)).child(
                 Button::new("Done")
-                    .on_press(|d: &mut Dash| d.overlay = Overlay::None)
+                    .on_press(|d: &mut Dash| {
+                        d.settings.show_qr = false;
+                        d.overlay = Overlay::None;
+                    })
                     .build(k)
                     .key("settings-done"),
             ),
@@ -1155,7 +1212,10 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
         .absolute(0.0, 0.0)
         .center()
         .fill(Color::BLACK.alpha(0.45))
-        .modal(true, |d: &mut Dash| d.overlay = Overlay::None)
+        .modal(true, |d: &mut Dash| {
+            d.settings.show_qr = false;
+            d.overlay = Overlay::None;
+        })
         .child(card);
     if p.show_qr
         && let Some(config) = config
@@ -1233,7 +1293,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                 .child(row().w_full().gap(8.0).child(el().grow(1.0))
                     .child(Button::new("Cancel").on_press(|d: &mut Dash| d.settings.confirm_off = false).build(k).key("cancel-off"))
                     .child(Button::new("Turn Off Sync").variant(ButtonVariant::Danger)
-                        .on_press(|d: &mut Dash| act(d, Action::Off)).build(k)
+                        .on_press_tx(|d: &mut Dash, tx| act(d, Action::Off, tx)).build(k)
                         .fill(k.c.danger.bg).border(1.0, k.c.danger.border).key("confirm-turn-off")))));
     }
     root

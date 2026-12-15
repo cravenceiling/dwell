@@ -271,6 +271,12 @@ struct FailOnce {
 }
 
 impl crate::store::Store for FailOnce {
+    fn check_sync_code(&self, code: String) -> Result<String, dwell_core::DwellError> {
+        self.demo.check_sync_code(code)
+    }
+    fn set_relay_url(&self, url: Option<String>) -> Result<(), dwell_core::DwellError> {
+        self.demo.set_relay_url(url)
+    }
     fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, dwell_core::DwellError> {
         Ok(vec![])
     }
@@ -553,6 +559,33 @@ fn relay_can_be_cleared_and_validates_only_when_set() {
     assert!(valid_server(&rt.state.settings));
     assert!(rt.find("save-server").is_some());
     assert!(rt.find("server-problem").is_none());
+    rt.state
+        .shared
+        .store
+        .set_sync_config(rt.state.settings.config.as_ref().unwrap().clone())
+        .unwrap();
+    click(&mut rt, "save-server");
+    assert_eq!(
+        rt.state
+            .shared
+            .store
+            .sync_config()
+            .unwrap()
+            .unwrap()
+            .server_url,
+        None
+    );
+    assert_eq!(
+        rt.state
+            .settings
+            .config
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .server_url,
+        None
+    );
     rt.update(|d, _| d.settings.server.replace_text("ftp://x"));
     rt.frame(0.0);
     assert!(!valid_server(&rt.state.settings));
@@ -571,6 +604,31 @@ fn qr_dialog_opens_and_closes_at_the_minimum_window_size() {
     assert_eq!(image.fill, Color::WHITE);
     assert!(image.rect[2] > 200.0);
     assert_eq!(image.rect, image.visible);
+    let elements = rt.elements();
+    let modules: Vec<_> = elements
+        .iter()
+        .filter(|e| e.path.starts_with(&format!("{}/", image.path)) && e.fill == Color::BLACK)
+        .collect();
+    let mut bitmap = rqrr::PreparedImage::prepare_from_bitmap(
+        image.rect[2] as usize,
+        image.rect[3] as usize,
+        |x, y| {
+            let x = image.rect[0] + x as f32 + 0.5;
+            let y = image.rect[1] + y as f32 + 0.5;
+            modules.iter().any(|e| {
+                x >= e.rect[0]
+                    && x < e.rect[0] + e.rect[2]
+                    && y >= e.rect[1]
+                    && y < e.rect[1] + e.rect[3]
+            })
+        },
+    );
+    let grids = bitmap.detect_grids();
+    assert_eq!(grids.len(), 1);
+    assert_eq!(
+        grids[0].decode().unwrap().1,
+        "dwell://join?v=1&code=7KQ2-M3XP-R2D9-WF4H-B8TN-C6JV-Q1ZE-HY5G-4MRA-T0VD-9XKP-E3NW-J7FB-2QHS"
+    );
     click(&mut rt, "close-qr");
     assert!(!rt.state.settings.show_qr);
     assert!(rt.find("sync-qr").is_none());
@@ -613,7 +671,7 @@ fn peer_errors_leave_the_lan_result_and_relay_status_visible() {
     let elements = format!("{:?}", rt.elements());
     assert!(elements.contains("LAN: 1 device synced"));
     assert!(elements.contains("Relay: off"));
-    assert!(elements.contains("peer refused the sync code"));
+    assert!(elements.contains("A nearby device uses a different sync code."));
 }
 
 #[test]
@@ -632,7 +690,7 @@ fn relay_failure_keeps_the_completed_lan_result() {
         ("lan-result", "LAN: 1 device synced"),
         (
             "relay-result",
-            "Relay: couldn't sync. Check the relay URL and server.",
+            "Relay: Couldn't reach the sync server or read its answer. Check the address and your connection.",
         ),
     ] {
         let result = elements
@@ -687,4 +745,181 @@ fn every_settings_control_can_be_reached_at_the_minimum_size() {
     click(&mut rt, "close-qr");
     click(&mut rt, "settings-done");
     assert_eq!(rt.state.overlay, Overlay::None);
+}
+
+#[test]
+fn reopening_settings_hides_a_previous_qr_and_the_qr_button_is_secondary() {
+    let mut rt = runtime(on, true);
+    let qr = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("show-qr"))
+        .unwrap();
+    let body = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings-body"))
+        .unwrap();
+    assert!(qr.rect[2] < body.rect[2] / 2.0);
+    assert_ne!(qr.fill, crate::ui::kit(true).c.bg_icon_button_contrast);
+    rt.update(|d, tx| {
+        d.settings.show_qr = true;
+        d.overlay = Overlay::None;
+        open(d, tx);
+    });
+    rt.frame(0.0);
+    assert!(!rt.state.settings.show_qr);
+    assert!(rt.find("sync-qr").is_none());
+}
+
+#[test]
+fn relay_failures_use_specific_messages_and_peer_errors_use_plain_text() {
+    for (error, expected) in [
+        (
+            dwell_core::DwellError::Server {
+                status: 401,
+                message: "untrusted".into(),
+            },
+            "Relay: The sync server didn't accept the sync code.",
+        ),
+        (
+            dwell_core::DwellError::Server {
+                status: 503,
+                message: "untrusted".into(),
+            },
+            "Relay: The sync server had a problem. Try again later.",
+        ),
+        (
+            dwell_core::DwellError::Server {
+                status: 302,
+                message: "untrusted".into(),
+            },
+            "Relay: The sync server sent Dwell to another address. Dwell doesn't follow redirects, so enter the address of the sync server itself.",
+        ),
+        (
+            dwell_core::DwellError::Storage("disk full".into()),
+            "Relay: Dwell couldn't read its database. disk full",
+        ),
+    ] {
+        let mut rt = runtime(
+            crate::scenes::DASH
+                .iter()
+                .find(|(name, _)| *name == "settings-relay")
+                .unwrap()
+                .1,
+            true,
+        );
+        rt.update(move |d, _| {
+            if let Some(LastSync::Ok { report, .. }) = &mut d.settings.sync.last {
+                report.relay_error = Some(error);
+                report.peer_errors = vec![
+                    "network: connection refused".into(),
+                    "storage: disk full".into(),
+                ];
+            }
+        });
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert_eq!(
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("relay-result"))
+                .unwrap()
+                .text
+                .as_deref(),
+            Some(expected)
+        );
+        assert_eq!(
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("peer-error-0"))
+                .unwrap()
+                .text
+                .as_deref(),
+            Some("Couldn't finish syncing with a nearby device. Dwell will try again.")
+        );
+        assert_eq!(
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("peer-error-1"))
+                .unwrap()
+                .text
+                .as_deref(),
+            Some("Dwell couldn't save nearby device data. Try again.")
+        );
+    }
+}
+
+#[test]
+fn device_contact_times_distinguish_today_recent_days_and_dates() {
+    for (seen, nearby, synced, expected) in [
+        (
+            "2026-10-28T14:02:00Z",
+            false,
+            "2026-10-28T14:02:00Z",
+            "Last seen today 14:02",
+        ),
+        (
+            "2026-10-27T14:02:00Z",
+            false,
+            "2026-10-27T14:02:00Z",
+            "Last seen Tue",
+        ),
+        (
+            "2026-10-20T14:02:00Z",
+            false,
+            "2026-10-20T14:02:00Z",
+            "Last seen 2026-10-20",
+        ),
+        (
+            "2026-10-28T14:32:00Z",
+            true,
+            "2026-10-26T14:32:00Z",
+            "Nearby, synced 2 days ago",
+        ),
+    ] {
+        let mut rt = runtime(
+            crate::scenes::DASH
+                .iter()
+                .find(|(name, _)| *name == "settings-on")
+                .unwrap()
+                .1,
+            true,
+        );
+        rt.update(|d, _| {
+            d.settings.devices.truncate(1);
+            let peer = &mut d.settings.devices[0];
+            peer.nearby = nearby;
+            peer.last_seen_ms = seen.parse::<Timestamp>().unwrap().as_millisecond();
+            peer.last_synced_ms = synced.parse::<Timestamp>().unwrap().as_millisecond();
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(expected)),
+            "{expected}"
+        );
+    }
+}
+
+#[test]
+fn relay_only_config_updates_keep_the_devices_and_last_sync() {
+    let mut rt = runtime(
+        crate::scenes::DASH
+            .iter()
+            .find(|(name, _)| *name == "settings-on")
+            .unwrap()
+            .1,
+        true,
+    );
+    let devices = rt.state.settings.devices.clone();
+    let last = rt.state.settings.sync.last.clone();
+    rt.update(|d, _| {
+        let mut config = d.settings.config.as_ref().unwrap().clone().unwrap();
+        config.server_url = Some("https://sync.example.com".into());
+        d.settings.apply_config(Some(config));
+    });
+    assert_eq!(rt.state.settings.devices, devices);
+    assert_eq!(rt.state.settings.sync.last, last);
 }

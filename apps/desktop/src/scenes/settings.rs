@@ -127,7 +127,7 @@ pub fn relay_unreachable(s: &mut Dash) {
     relay(s);
     s.settings.relay_expanded = false;
     if let Some(LastSync::Ok { report, .. }) = &mut s.settings.sync.last {
-        report.relay_error = Some("network: connection refused".into());
+        report.relay_error = Some(dwell_core::DwellError::Network("connection refused".into()));
     }
 }
 pub fn waiting(s: &mut Dash) {

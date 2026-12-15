@@ -761,6 +761,12 @@ fn candidates_skip_targets_that_have_goals() {
 struct RejectGoals(Demo);
 
 impl crate::store::Store for RejectGoals {
+    fn check_sync_code(&self, code: String) -> Result<String, dwell_core::DwellError> {
+        self.0.check_sync_code(code)
+    }
+    fn set_relay_url(&self, url: Option<String>) -> Result<(), dwell_core::DwellError> {
+        self.0.set_relay_url(url)
+    }
     fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, dwell_core::DwellError> {
         Ok(vec![])
     }

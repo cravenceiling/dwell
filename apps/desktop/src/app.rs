@@ -4,7 +4,7 @@ use crate::breaks::{Action, Breaks};
 use crate::demo::Demo;
 use crate::platform::{self, Instance, Pref};
 use crate::store::Store;
-use crate::sync::{self, SyncState, Trigger};
+use crate::sync::{self, SyncState};
 use crate::ui::dash::{Dash, Overlay};
 use crate::ui::dash_view;
 use crate::ui::fatal::{self, Fatal};
@@ -430,7 +430,7 @@ pub fn run(opts: Opts) -> ExitCode {
                         panel::summary(&today, date)
                     }),
                     sync_state: Box::new(move || sync_state.sync.lock().unwrap().view()),
-                    sync: Box::new(move || sync::run(&sync_now, Trigger::Manual)),
+                    sync: Box::new(move || sync::run(&sync_now, sync::Trigger::Manual)),
                     quit: Box::new(move || quit.quit()),
                 },
             );
@@ -559,10 +559,7 @@ fn ticker(shared: Arc<Shared>) -> Sender<()> {
                     ui.panel.update_if(Panel::refresh);
                 }
             }
-            let appeared = sync::refresh_devices(&shared);
-            if !shared.demo && (appeared || tick % 30 == 1) {
-                sync::run(&shared, Trigger::Auto);
-            }
+            sync::tick(&shared, tick);
         }
     });
     stop

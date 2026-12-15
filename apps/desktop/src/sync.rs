@@ -109,33 +109,35 @@ pub fn run(shared: &Arc<Shared>, trigger: Trigger) {
     });
 }
 
-pub fn refresh_devices(shared: &Arc<Shared>) -> bool {
+pub fn tick(shared: &Arc<Shared>, tick: u64) {
+    if let Err(error) = shared.store.start_peers() {
+        eprintln!("dwell: start LAN sync: {error}");
+    }
+    refresh_devices(shared);
+    if !shared.demo && tick % 30 == 1 {
+        run(shared, Trigger::Auto);
+    }
+}
+
+pub fn refresh_devices(shared: &Arc<Shared>) {
     let generation = shared.sync.lock().unwrap().generation;
     let devices = match shared.store.nearby_devices() {
         Ok(devices) => devices,
         Err(error) => {
             eprintln!("dwell: load nearby devices: {error}");
-            return false;
+            return;
         }
     };
     let mut state = shared.sync.lock().unwrap();
     if state.generation != generation {
-        return false;
+        return;
     }
-    let appeared = devices.iter().any(|peer| {
-        peer.nearby
-            && !state
-                .devices
-                .iter()
-                .any(|old| old.device_id == peer.device_id && old.nearby)
-    });
     let changed = state.devices != devices;
     state.devices = devices;
     drop(state);
     if changed {
         broadcast(shared);
     }
-    appeared
 }
 
 pub fn join_code(value: &str) -> Result<String, String> {
@@ -182,7 +184,10 @@ pub fn configure(
                         let server = server.trim().trim_end_matches('/');
                         (!server.is_empty()).then(|| server.to_owned())
                     },
-                    sync_code: join_code(&code)?,
+                    sync_code: shared
+                        .store
+                        .check_sync_code(join_code(&code)?)
+                        .map_err(|e| crate::format::error("check sync code", &e))?,
                 }))
                 .map_err(|e| crate::format::error("save sync settings", &e))
         })();
@@ -278,6 +283,7 @@ mod tests {
     struct Fake {
         config: Mutex<Option<SyncConfig>>,
         calls: AtomicUsize,
+        starts: AtomicUsize,
         devices: Mutex<Vec<dwell_core::PeerInfo>>,
         started: mpsc::Sender<usize>,
         release: Mutex<mpsc::Receiver<()>>,
@@ -286,6 +292,20 @@ mod tests {
         fail_relay: AtomicBool,
     }
     impl Store for Fake {
+        fn check_sync_code(&self, code: String) -> Result<String, DwellError> {
+            Ok(code)
+        }
+        fn set_relay_url(&self, url: Option<String>) -> Result<(), DwellError> {
+            self.config.lock().unwrap().as_mut().unwrap().server_url = url;
+            Ok(())
+        }
+        fn start_peers(&self) -> Result<(), DwellError> {
+            if self.starts.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(DwellError::Network("not ready".into()))
+            } else {
+                Ok(())
+            }
+        }
         fn nearby_devices(&self) -> Result<Vec<dwell_core::PeerInfo>, dwell_core::DwellError> {
             Ok(self.devices.lock().unwrap().clone())
         }
@@ -337,7 +357,7 @@ mod tests {
                 relay_error: self
                     .fail_relay
                     .load(Ordering::SeqCst)
-                    .then(|| "network: connection refused".into()),
+                    .then(|| DwellError::Network("connection refused".into())),
                 finished_at_ms: 0,
             })
         }
@@ -382,6 +402,7 @@ mod tests {
                 sync_code: "old-code".into(),
             })),
             calls: AtomicUsize::new(0),
+            starts: AtomicUsize::new(0),
             devices: Mutex::default(),
             started,
             release: Mutex::new(wait),
@@ -420,6 +441,33 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_qr_content_is_rejected_before_configuring_sync() {
+        let core = dwell_core::Dwell::open(
+            ":memory:".into(),
+            "Desktop".into(),
+            dwell_core::Platform::Linux,
+        )
+        .unwrap();
+        let state = shared(core.clone(), false);
+        let (done, result) = mpsc::channel();
+        configure(
+            &state,
+            String::new(),
+            "WIFI:T:WPA;S:Network;P:password;;".into(),
+            move |r| done.send(r).unwrap(),
+        );
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Err(
+                "That sync code isn't valid. Copy it again from a device that already syncs."
+                    .into()
+            )
+        );
+        assert_eq!(core.sync_config().unwrap(), None);
+        assert_eq!(state.sync.lock().unwrap().generation, 0);
+    }
+
+    #[test]
     fn joining_without_a_relay_saves_the_pasted_links_code() {
         let (s, f, started, release) = fake();
         let (done, result) = mpsc::channel();
@@ -446,23 +494,25 @@ mod tests {
     }
 
     #[test]
-    fn a_new_nearby_device_triggers_once_until_it_leaves() {
-        let (s, f, _, _) = fake();
-        let peer = dwell_core::PeerInfo {
+    fn ticker_retries_peer_start_and_new_contacts_wait_for_the_scheduled_sync() {
+        let (s, f, started, release) = fake();
+        f.devices.lock().unwrap().push(dwell_core::PeerInfo {
             device_id: "phone".into(),
             name: "Phone".into(),
             platform: dwell_core::Platform::Android,
             last_seen_ms: 1000,
             last_synced_ms: 1000,
             nearby: true,
-        };
-        f.devices.lock().unwrap().push(peer);
-        assert!(refresh_devices(&s));
-        assert!(!refresh_devices(&s));
-        f.devices.lock().unwrap()[0].nearby = false;
-        assert!(!refresh_devices(&s));
-        f.devices.lock().unwrap()[0].nearby = true;
-        assert!(refresh_devices(&s));
+        });
+        tick(&s, 2);
+        tick(&s, 3);
+        assert_eq!(f.starts.load(Ordering::SeqCst), 2);
+        assert_eq!(f.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(s.sync.lock().unwrap().devices[0].name, "Phone");
+        tick(&s, 31);
+        assert_eq!(started.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        release.send(()).unwrap();
+        wait_idle(&s);
     }
 
     #[test]
@@ -574,7 +624,7 @@ mod tests {
         wait_idle(&s);
         assert!(
             matches!(&s.sync.lock().unwrap().last, Some(LastSync::Ok { report, .. })
-            if report.peers == 1 && report.relay_error.as_deref() == Some("network: connection refused"))
+            if report.peers == 1 && report.relay_error == Some(DwellError::Network("connection refused".into())))
         );
     }
     #[test]
