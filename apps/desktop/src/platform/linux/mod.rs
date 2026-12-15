@@ -19,6 +19,7 @@ pub(crate) use paths::data_dir;
 pub use paths::db_path;
 use std::path::PathBuf;
 use std::sync::Arc;
+pub(crate) use tracker::{away_after_ms, now_ms};
 pub use tray::{TrayCallbacks, tray};
 
 pub const PLATFORM: dwell_core::Platform = dwell_core::Platform::Linux;

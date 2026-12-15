@@ -3,7 +3,6 @@
 use crate::platform::Seen;
 use dwell_core::BreakReminder;
 
-pub const CUTOFF_MS: i64 = 180_000;
 pub const STALE_MS: i64 = 30_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +22,7 @@ pub enum Action {
 
 pub struct Breaks {
     config: BreakReminder,
+    cutoff_ms: i64,
     pub state: State,
     last_seen: Option<i64>,
 }
@@ -37,6 +37,10 @@ impl Breaks {
     pub fn new(config: BreakReminder) -> Self {
         Self {
             config,
+            #[cfg(target_os = "macos")]
+            cutoff_ms: 180_000,
+            #[cfg(target_os = "linux")]
+            cutoff_ms: crate::platform::away_after_ms() as i64,
             state: if config.enabled {
                 State::Waiting
             } else {
@@ -46,7 +50,7 @@ impl Breaks {
         }
     }
 
-    pub fn configure(&mut self, config: BreakReminder, _now: i64) -> Option<Action> {
+    pub fn configure(&mut self, config: BreakReminder) -> Option<Action> {
         let hide = matches!(self.state, State::Breaking { .. }).then_some(Action::Hide);
         *self = Self::new(config);
         hide
@@ -69,7 +73,7 @@ impl Breaks {
             }
             (State::Paused { since_ms, at_ms }, Seen::Present) => {
                 self.state = State::Counting {
-                    since_ms: if now - at_ms >= CUTOFF_MS || now < since_ms {
+                    since_ms: if now - at_ms >= self.cutoff_ms || now < since_ms {
                         now
                     } else {
                         since_ms
@@ -114,6 +118,10 @@ impl Breaks {
                 let until_ms = now + self.config.break_ms;
                 self.state = State::Breaking { until_ms };
                 return Some(Action::Show { until_ms });
+            }
+            State::Breaking { until_ms } if now < until_ms - self.config.break_ms => {
+                self.state = State::Counting { since_ms: now };
+                return Some(Action::Hide);
             }
             State::Breaking { until_ms } if now >= until_ms => {
                 self.state = State::Counting { since_ms: until_ms };
@@ -177,6 +185,7 @@ mod tests {
         present(&mut b, 0, 900_000);
         b.seen(900_000, Seen::Away);
         present(&mut b, 1_000_000, 2_200_000);
+        assert_eq!(b.tick(2_199_999), None);
         assert_eq!(
             b.tick(2_200_000),
             Some(Action::Show {
@@ -220,6 +229,7 @@ mod tests {
         b.tick(1_200_000);
         assert_eq!(b.seen(1_210_000, Seen::Paused), Some(Action::Hide));
         present(&mut b, 1_300_000, 2_500_000);
+        assert_eq!(b.tick(2_499_999), None);
         assert_eq!(
             b.tick(2_500_000),
             Some(Action::Show {
@@ -233,6 +243,7 @@ mod tests {
         present(&mut b, 0, 100_000);
         assert_eq!(b.tick(1_200_000), None);
         present(&mut b, 1_300_000, 2_500_000);
+        assert_eq!(b.tick(2_499_999), None);
         assert_eq!(
             b.tick(2_500_000),
             Some(Action::Show {
@@ -242,6 +253,7 @@ mod tests {
         let mut b = enabled();
         b.seen(1_000_000, Seen::Present);
         present(&mut b, 400_000, 1_600_000);
+        assert_eq!(b.tick(1_599_999), None);
         assert_eq!(
             b.tick(1_600_000),
             Some(Action::Show {
@@ -250,14 +262,61 @@ mod tests {
         );
     }
     #[test]
+    fn backward_clock_during_break_hides_and_restarts_interval() {
+        let mut b = enabled();
+        present(&mut b, 0, 4_800_000);
+        assert_eq!(
+            b.tick(4_800_000),
+            Some(Action::Show {
+                until_ms: 4_820_000
+            })
+        );
+        assert_eq!(b.tick(4_800_000), None);
+        assert_eq!(b.tick(1_200_000), Some(Action::Hide));
+        assert_eq!(
+            b.state,
+            State::Counting {
+                since_ms: 1_200_000
+            }
+        );
+        present(&mut b, 1_200_000, 2_400_000);
+        assert_eq!(b.tick(2_399_999), None);
+        assert_eq!(
+            b.tick(2_400_000),
+            Some(Action::Show {
+                until_ms: 2_420_000
+            })
+        );
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pause_uses_collector_away_override() {
+        if std::env::var("DWELL_AWAY_AFTER_SECS").as_deref() != Ok("10") {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "breaks::tests::pause_uses_collector_away_override",
+                ])
+                .env("DWELL_AWAY_AFTER_SECS", "10")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+        for (resume, since_ms) in [(609_999, 0), (610_000, 610_000)] {
+            let mut b = enabled();
+            present(&mut b, 0, 600_000);
+            b.seen(600_000, Seen::Paused);
+            b.seen(resume, Seen::Present);
+            assert_eq!(b.state, State::Counting { since_ms });
+        }
+    }
+    #[test]
     fn disabling_or_changing_a_break_hides_it() {
         let mut b = enabled();
         present(&mut b, 0, 1_200_000);
         b.tick(1_200_000);
-        assert_eq!(
-            b.configure(BreakReminder::default(), 1_201_000),
-            Some(Action::Hide)
-        );
+        assert_eq!(b.configure(BreakReminder::default()), Some(Action::Hide));
         present(&mut b, 1_201_000, 3_000_000);
         assert_eq!(b.tick(3_000_000), None);
     }

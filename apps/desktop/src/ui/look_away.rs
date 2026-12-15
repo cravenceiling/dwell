@@ -13,7 +13,8 @@ pub struct LookAway {
 impl LookAway {
     pub fn skip(&mut self) {
         let mut breaks = self.shared.breaks.lock().unwrap();
-        self.shared.break_action(breaks.skip(crate::app::now_ms()));
+        self.shared
+            .break_action(breaks.skip(crate::platform::now_ms()));
     }
 
     pub fn on_key(&mut self, event: &KeyEvent, _: &mut Tx) -> bool {
@@ -25,7 +26,10 @@ impl LookAway {
     }
 
     pub fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
-        let now = crate::app::now_ms();
+        if self.until_ms == 0 {
+            return false;
+        }
+        let now = crate::platform::now_ms();
         let changed = now / 1000 != self.now_ms / 1000;
         self.now_ms = now;
         if now < self.until_ms {
@@ -154,5 +158,9 @@ mod tests {
         });
         rt.frame(0.1);
         assert_eq!(shared.breaks.lock().unwrap().skip(1_205_000), None);
+        rt.state.until_ms = 0;
+        rt.state.now_ms = 0;
+        assert!(!rt.state.poll(0.0, &mut Tx::default()));
+        assert_eq!(rt.state.now_ms, 0);
     }
 }

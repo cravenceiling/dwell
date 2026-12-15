@@ -88,7 +88,7 @@ pub fn open(d: &mut Dash, tx: &mut Tx) {
 /// Loads the saved sync config and the login item state, once. A failed load retries on the
 /// next open.
 pub fn load(d: &mut Dash, tx: &mut Tx) {
-    if d.settings.config.is_some() || d.settings.working {
+    if (d.settings.config.is_some() && d.settings.breaks.is_some()) || d.settings.working {
         return;
     }
     d.settings.working = true;
@@ -99,29 +99,30 @@ pub fn load(d: &mut Dash, tx: &mut Tx) {
             .store
             .sync_config()
             .map_err(|e| crate::format::error("load sync settings", &e));
-        let config = config.and_then(|config| {
-            shared
-                .store
-                .break_reminder()
-                .map(|breaks| (config, breaks))
-                .map_err(|e| crate::format::error("load break reminders", &e))
-        });
-        (config, platform::autostart())
+        let breaks = shared
+            .store
+            .break_reminder()
+            .map_err(|e| crate::format::error("load break reminders", &e));
+        (config, breaks, platform::autostart())
     };
-    let loaded = |d: &mut Dash, (config, autostart), _: &mut Tx| {
+    let loaded = |d: &mut Dash, (config, breaks, autostart), _: &mut Tx| {
         let autostart: Option<bool> = autostart;
-        let config: Result<(Option<SyncConfig>, BreakReminder), String> = config;
+        let config: Result<Option<SyncConfig>, String> = config;
+        let breaks: Result<BreakReminder, String> = breaks;
         d.settings.working = false;
+        d.settings.error = None;
         d.settings.autostart = autostart.map(|on| Autostart { on, note: None });
         match config {
-            Ok((config, breaks)) => {
-                d.settings.breaks = Some(breaks);
-                d.settings.error = None;
+            Ok(config) => {
                 d.shared.sync.lock().unwrap().configured = config.is_some();
                 d.settings.sync = d.shared.sync.lock().unwrap().view();
                 d.settings.apply_config(config);
                 sync::broadcast(&d.shared);
             }
+            Err(error) => d.settings.error = Some(error),
+        }
+        match breaks {
+            Ok(breaks) => d.settings.breaks = Some(breaks),
             Err(error) => d.settings.error = Some(error),
         }
         true
@@ -155,8 +156,7 @@ fn save_breaks(d: &mut Dash, config: BreakReminder, tx: &mut Tx) {
                 d.settings.breaks = Some(config);
                 d.settings.error = None;
                 let mut breaks = d.shared.breaks.lock().unwrap();
-                d.shared
-                    .break_action(breaks.configure(config, crate::app::now_ms()));
+                d.shared.break_action(breaks.configure(config));
             }
             Err(error) => d.settings.error = Some(error),
         }
@@ -652,9 +652,11 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                 .w_full(),
         );
     }
-    form = form
-        .child(el().w_full().h(1.0).fill(k.c.border_weak))
-        .child(text("General").font(font::TITLE).color(k.c.text_base));
+    if p.autostart.is_some() || p.safari.is_some() || p.breaks.is_some() {
+        form = form
+            .child(el().w_full().h(1.0).fill(k.c.border_weak))
+            .child(text("General").font(font::TITLE).color(k.c.text_base));
+    }
     if let Some(auto) = &p.autostart {
         form = form.child(
             row()

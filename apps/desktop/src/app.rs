@@ -64,11 +64,11 @@ impl Shared {
             return;
         };
         match action {
-            Some(Action::Show { until_ms }) if !self.demo && !FAILED.load(Ordering::Acquire) => {
+            Some(Action::Show { until_ms }) => {
                 for overlay in ui.look_away.get().into_iter().flatten() {
                     overlay.update(move |s, tx| {
                         s.until_ms = until_ms;
-                        s.now_ms = now_ms();
+                        s.now_ms = platform::now_ms();
                         tx.wake_after(Duration::from_secs(1));
                     });
                     overlay.fade_in(Duration::from_millis(300));
@@ -79,6 +79,7 @@ impl Shared {
             }
             Some(Action::Hide) => {
                 for overlay in ui.look_away.get().into_iter().flatten() {
+                    overlay.update(|s, _| s.until_ms = 0);
                     overlay.fade_out(Duration::from_millis(400));
                 }
             }
@@ -103,7 +104,7 @@ pub fn show_fatal(shared: &Shared, fatal: Fatal) {
     }
     FAILED.store(true, Ordering::Release);
     let mut breaks = shared.breaks.lock().unwrap();
-    shared.break_action(breaks.configure(Default::default(), now_ms()));
+    shared.break_action(breaks.configure(Default::default()));
     drop(breaks);
     if let Some(ui) = shared.ui.get() {
         ui.dash.close();
@@ -557,12 +558,6 @@ fn ticker(shared: Arc<Shared>) -> Sender<()> {
     stop
 }
 
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
 fn break_ticker(shared: Arc<Shared>) -> Sender<()> {
     let (stop, stopped) = mpsc::channel();
     std::thread::spawn(move || {
@@ -570,10 +565,10 @@ fn break_ticker(shared: Arc<Shared>) -> Sender<()> {
         let mut notified_until = None;
         while stopped.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) {
             let mut breaks = shared.breaks.lock().unwrap();
-            let action = breaks.tick(now_ms());
+            let action = breaks.tick(platform::now_ms());
             shared.break_action(action);
             #[cfg(target_os = "linux")]
-            {
+            let notify = {
                 if let crate::breaks::State::Breaking { until_ms } = breaks.state
                     && notified_until != Some(until_ms)
                     && let Some(ui) = shared.ui.get()
@@ -584,11 +579,29 @@ fn break_ticker(shared: Arc<Shared>) -> Sender<()> {
                         .flatten()
                         .any(|o| o.availability() == rune::Availability::Unavailable)
                 {
-                    crate::gpu::notify(
+                    notified_until = Some(until_ms);
+                    true
+                } else {
+                    false
+                }
+            };
+            drop(breaks);
+            #[cfg(target_os = "linux")]
+            if notify {
+                use std::process::{Command, Stdio};
+                if let Ok(mut child) = Command::new("notify-send")
+                    .args([
+                        "--app-name=Dwell",
+                        "--urgency=normal",
                         "Time to look away",
                         "Rest your eyes on something about 20 feet (6 m) away.",
-                    );
-                    notified_until = Some(until_ms);
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    std::thread::spawn(move || child.wait());
                 }
             }
         }

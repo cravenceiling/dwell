@@ -1,5 +1,5 @@
 use super::*;
-use crate::{app::Shared, demo::Demo, icons};
+use crate::{app::Shared, breaks::State, demo::Demo, icons};
 use rune::{Cx, Env, Runtime};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -156,6 +156,11 @@ fn general_rows_only_appear_when_supported() {
     let mut rt = runtime(off, true);
     assert!(rt.find("autostart").is_none());
     assert!(rt.find("safari").is_none());
+    rt.update(|d, _| d.settings.breaks = None);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!format!("{:?}", rt.elements()).contains("General"));
     rt.update(|d, _| {
         d.settings.autostart = Some(Autostart {
             on: true,
@@ -228,6 +233,7 @@ fn settings_labels_and_destructive_button_pass_contrast_in_both_themes() {
 
 struct FailOnce {
     demo: Demo,
+    fail_breaks: bool,
     failed: std::sync::atomic::AtomicBool,
 }
 
@@ -248,7 +254,7 @@ impl crate::store::Store for FailOnce {
         self.demo.new_sync_code()
     }
     fn sync_config(&self) -> Result<Option<SyncConfig>, dwell_core::DwellError> {
-        if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if !self.fail_breaks && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Err(dwell_core::DwellError::Storage("locked".into()));
         }
         self.demo.sync_config()
@@ -260,6 +266,9 @@ impl crate::store::Store for FailOnce {
         self.demo.sync_now()
     }
     fn break_reminder(&self) -> Result<dwell_core::BreakReminder, dwell_core::DwellError> {
+        if self.fail_breaks && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(dwell_core::DwellError::Storage("locked".into()));
+        }
         self.demo.break_reminder()
     }
     fn set_break_reminder(
@@ -278,40 +287,48 @@ impl crate::store::Store for FailOnce {
 
 #[test]
 fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
-    let shared = Arc::new(Shared {
-        store: Arc::new(FailOnce {
-            demo: Demo::new(),
-            failed: Default::default(),
-        }),
-        demo: true,
-        tz: jiff::tz::TimeZone::UTC,
-        icons: icons::Seeds::default(),
-        sync: Mutex::default(),
-        breaks: Mutex::default(),
-        ui: OnceLock::new(),
-    });
-    let d = Dash::new(shared, jiff::civil::date(2026, 10, 28));
-    fn render(d: &Dash, cx: &mut Cx<Dash>) -> El {
-        let mut popups = Vec::new();
-        let settings = view(d, crate::ui::kit(cx.system_dark()), &mut popups);
-        rune_kit::root(settings, popups)
+    for fail_breaks in [false, true] {
+        let shared = Arc::new(Shared {
+            store: Arc::new(FailOnce {
+                demo: Demo::new(),
+                fail_breaks,
+                failed: Default::default(),
+            }),
+            demo: true,
+            tz: jiff::tz::TimeZone::UTC,
+            icons: icons::Seeds::default(),
+            sync: Mutex::default(),
+            breaks: Mutex::default(),
+            ui: OnceLock::new(),
+        });
+        let d = Dash::new(shared, jiff::civil::date(2026, 10, 28));
+        fn render(d: &Dash, cx: &mut Cx<Dash>) -> El {
+            let mut popups = Vec::new();
+            let settings = view(d, crate::ui::kit(cx.system_dark()), &mut popups);
+            rune_kit::root(settings, popups)
+        }
+        let mut rt = Runtime::new(d, render, (720.0, 560.0), Env::new(true, 1.0));
+        rt.update(open);
+        rt.frame(0.0);
+        assert!(rt.state.settings.error.is_some(), "the first load fails");
+        assert!(!rt.state.settings.working);
+        assert_eq!(rt.state.settings.config.is_some(), fail_breaks);
+        assert_eq!(rt.state.settings.breaks.is_some(), !fail_breaks);
+        assert_eq!(rt.find("break-reminder").is_some(), !fail_breaks);
+        assert_eq!(rt.find("server").is_some(), fail_breaks);
+        assert!(
+            !format!("{:?}", rt.elements()).contains("Loading"),
+            "no spinner after a failed load"
+        );
+        rt.update(open);
+        rt.frame(0.1);
+        assert_eq!(
+            rt.state.settings.error, None,
+            "a successful retry clears the error"
+        );
+        assert!(rt.state.settings.config.is_some());
+        assert!(rt.state.settings.breaks.is_some());
     }
-    let mut rt = Runtime::new(d, render, (720.0, 560.0), Env::new(true, 1.0));
-    rt.update(open);
-    rt.frame(0.0);
-    assert!(rt.state.settings.error.is_some(), "the first load fails");
-    assert!(!rt.state.settings.working);
-    assert!(
-        !format!("{:?}", rt.elements()).contains("Loading"),
-        "no spinner after a failed load"
-    );
-    rt.update(open);
-    rt.frame(0.1);
-    assert_eq!(
-        rt.state.settings.error, None,
-        "a successful retry clears the error"
-    );
-    assert!(rt.state.settings.config.is_some());
 }
 
 #[test]
@@ -320,6 +337,7 @@ fn reminder_toggle_and_preset_store_literal_values_without_platform_rows() {
     assert!(format!("{:?}", rt.elements()).contains("General"));
     assert!(rt.find("break-every-trigger").is_none());
     click(&mut rt, "break-reminder");
+    assert_eq!(rt.state.shared.breaks.lock().unwrap().state, State::Waiting);
     assert!(rt.find("break-every-trigger").is_some());
     assert!(rt.find("break-duration-trigger").is_some());
     assert_eq!(
@@ -343,6 +361,7 @@ fn reminder_toggle_and_preset_store_literal_values_without_platform_rows() {
         300_000
     );
     click(&mut rt, "break-reminder");
+    assert_eq!(rt.state.shared.breaks.lock().unwrap().state, State::Off);
     assert!(rt.find("break-every-trigger").is_none());
     assert_eq!(
         rt.state.shared.store.break_reminder().unwrap(),

@@ -275,7 +275,7 @@ pub fn install_quit_handler(quit: Box<dyn Fn()>) {
     quit::install(quit);
 }
 
-pub(super) fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)

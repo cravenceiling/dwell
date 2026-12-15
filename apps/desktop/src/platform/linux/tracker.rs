@@ -215,7 +215,7 @@ impl Paused {
 }
 
 /// `DWELL_AWAY_AFTER_SECS` shortens the idle threshold, so checks need not wait 3 minutes.
-fn away_after_ms() -> u64 {
+pub(crate) fn away_after_ms() -> u64 {
     std::env::var("DWELL_AWAY_AFTER_SECS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
