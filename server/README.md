@@ -1,6 +1,6 @@
 # dwell-server
 
-The sync server. It stores encrypted batches and can't read them.
+An optional sync relay. Dwell devices sync directly on the home LAN without a server. Run this relay when devices need to exchange data across networks. It stores encrypted batches and cannot read them.
 
 ## Run it
 
@@ -18,8 +18,8 @@ The sync server. It stores encrypted batches and can't read them.
 
    Anyone who can reach the server can create spaces on it and fill its disk, because it has no quotas yet. For now, keep it on a private network, or let only your devices' addresses through with an IP allowlist at the proxy or the firewall. A login page or Basic auth at the proxy would lock out the apps, which can't sign in to a proxy.
 
-2. On one device, open Sync settings, enter the server URL, and choose **Create new sync code**.
-3. On every other device, enter the same URL and **Join** with that code.
+2. Create a sync code on one device and join the others with that code. Keep an existing code when upgrading.
+3. Add the relay URL to each device that should contact this server. The URL is local to that device. A device using both the relay and LAN sync forwards data between them, so every device need not use the relay.
 
 The apps accept plain `http://` only for the same device (`localhost` or 127.x) and private network addresses (10.x, 172.16 to 172.31, 192.168.x, fc00::/7), so you can test on a home network. `localhost` means 127.0.0.1, so a server that listens only on `[::1]` must be entered as `http://[::1]:<port>`. Use the address, not a `.local` name, because plain `http://` to a name could go wherever the network's name lookup says. Every other server needs `https://`.
 

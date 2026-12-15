@@ -6,7 +6,7 @@
 
 <p align="center">
   Screen time for all your devices, in one dashboard.<br>
-  Open source, with end-to-end encrypted sync to a server you run.
+  Open source, with end-to-end encrypted sync over your home network.
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@ Dwell records which app, and which website, is in front of you on your Mac, your
 - **All your devices.** Every device shows one dashboard with the time from all of them.
 - **Sites, not just apps.** Browser time is split by domain. Private windows report no site. Safari sites stay off unless enabled, because Safari cannot identify private windows.
 - **Nothing you didn't ask for.** It keeps app names, domains, times and device names. Never a full web address, a page title or a window title.
-- **Your server, your key.** Sync encrypts everything with a code only your devices have. The server can't read it.
+- **Your devices, your key.** Devices sharing a sync code sync directly on your home network. An optional self-hosted relay syncs across networks and cannot read your data.
 - **Desktop and Android.** One Rust desktop app on Rune for macOS and Linux, and Jetpack Compose on Android, share the Rust core.
 
 ## Desktop app
@@ -58,7 +58,7 @@ apps/desktop/linux/install.sh
 
 macOS starts in the menu bar, with onboarding on the first launch. Linux opens the dashboard. Closing the dashboard keeps tracking. `--background` or `-b` starts without a window; `--dashboard` opens it; `--settings` opens its Settings overlay; `--day YYYY-MM-DD` selects a date, with invalid dates falling back to today. `--demo` uses sample data without opening the database or starting tracking, the extension listener or automatic sync. The last launch flag wins. Use Quit Dwell or Cmd/Ctrl+Q to stop and flush tracking.
 
-To sync, run [`dwell-server`](server/README.md) behind HTTPS, create a sync code on one device, and join with it on the others.
+To sync, create a sync code on one device and join with it on the others. Devices find each other on the same home network; no server is needed. To sync across networks, configure an optional [`dwell-server`](server/README.md) relay URL on a device that can forward the data. Existing sync codes and relay URLs keep working.
 
 ## Android and browser extension
 
@@ -104,7 +104,7 @@ Android builds require the [Android signing secrets](apps/android/README.md#rele
 | [`apps/desktop/`](apps/desktop/README.md) | One Rust app on Rune for macOS and Linux. |
 | [`apps/android/`](apps/android/README.md) | Kotlin and Jetpack Compose app. |
 | [`extension/`](extension/README.md) | WebExtension for Chrome and Firefox. |
-| [`server/`](server/README.md) | Self-hosted sync server that stores encrypted batches only. |
+| [`server/`](server/README.md) | Optional self-hosted relay that stores encrypted batches only. |
 | [`cli/`](cli/README.md) | `dwell-cli`, to inspect a database, simulate a device, or sync from a terminal. |
 
 ## License

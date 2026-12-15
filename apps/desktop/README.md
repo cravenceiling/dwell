@@ -262,3 +262,11 @@ apps/desktop/snapshot.sh --linux    # Linux in Docker
 ```
 
 Snapshots render every dashboard, settings, panel and fatal scene offscreen into `screenshots/macos/` or `screenshots/linux/`, plus light and 720x560 day views. Headless tooling always uses the demo store, even without `--demo`, and never opens the user's database. See [Testing](../../docs/TESTING.md) for commands and manual gaps.
+
+## Local network sync
+
+Devices sharing a sync code discover each other on the home LAN without a relay URL. The desktop hosts and connects while Dwell is running, including when its windows are closed. An optional relay URL lets a device forward data across networks.
+
+On macOS, allow the Local Network prompt so other devices can find and connect to Dwell. If it was denied, enable Dwell under System Settings > Privacy & Security > Local Network. The app declares `_dwell-sync._tcp` in `NSBonjourServices` and explains the use in `NSLocalNetworkUsageDescription`.
+
+On Linux, allow multicast UDP 5353 for discovery and TCP 7854 for incoming sync on the home LAN. If 7854 is busy, Dwell advertises an OS-assigned port, which must also be reachable. Wi-Fi client isolation can prevent devices from connecting. Discovery excludes VPN and tunnel interfaces. Authenticated peer addresses are cached locally for retry when multicast is blocked.

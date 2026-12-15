@@ -94,3 +94,9 @@ Gradle runs `build-core.sh` before each build to rebuild both Android libraries 
 The app asks for Usage access, which it needs for per-app time. The website service is optional and off by default. If its switch is greyed out on Android 13 or later, open App info, then ⋮, then Allow restricted settings. Sites are recorded for Chrome, Firefox and DuckDuckGo. Other browsers get app time only, because Dwell can't yet tell their private tabs apart.
 
 The database is excluded from backups and device transfers.
+
+## Local network sync
+
+Join the same sync code as your other devices to sync on the home LAN without a relay URL. While the app is open it discovers peers, connects and accepts incoming sync. Background sync browses and connects during its regular WorkManager job; it does not host and runs no permanent foreground service. A desktop that stays open can forward data between phones that are not open at the same time, and can forward LAN data to an optional relay.
+
+The app uses `CHANGE_WIFI_MULTICAST_STATE` and holds a Wi-Fi multicast lock only while browsing or hosting. Wi-Fi client isolation or blocked multicast can stop automatic discovery. Once authenticated, a peer's last listening address is kept locally for unicast retries. Contacts and sync times are separate from the activity times shown in usage summaries.
