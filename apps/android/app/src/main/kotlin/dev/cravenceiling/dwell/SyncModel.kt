@@ -1,6 +1,7 @@
 package dev.cravenceiling.dwell
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.dwell_core.PeerInfo
 import uniffi.dwell_core.SyncConfig
 
 data class SyncState(
@@ -16,6 +18,7 @@ data class SyncState(
     val history: SyncHistory = SyncHistory(),
     val busy: Boolean = false,
     val error: String? = null,
+    val peers: List<PeerInfo> = emptyList(),
 )
 
 class SyncViewModel(app: Application) : AndroidViewModel(app) {
@@ -27,13 +30,13 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
         perform { dwell.syncConfig() }
     }
 
-    fun create(serverUrl: String) = perform {
-        dwell.setSyncConfig(SyncConfig(serverUrl.trim(), dwell.newSyncCode()))
+    fun create() = perform {
+        dwell.setSyncConfig(SyncConfig(null, dwell.newSyncCode()))
         syncNow()
     }
 
-    fun join(serverUrl: String, code: String) = perform {
-        dwell.setSyncConfig(SyncConfig(serverUrl.trim(), code.trim()))
+    fun join(code: String) = perform {
+        dwell.setSyncConfig(SyncConfig(null, joinCode(code)))
         syncNow()
     }
 
@@ -41,10 +44,20 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
 
     fun turnOff() = perform { dwell.setSyncConfig(null) }
 
+    fun relay(serverUrl: String) = perform {
+        val config = dwell.syncConfig() ?: return@perform
+        dwell.setSyncConfig(config.copy(serverUrl = serverUrl.trim().takeIf { it.isNotEmpty() }))
+    }
+
+    suspend fun refreshPeers() {
+        val peers = withContext(Dispatchers.IO) { runCatching { dwell.nearbyDevices() }.getOrNull() }
+        if (peers != null) _state.update { it.copy(peers = peers, history = SyncLog.history(getApplication())) }
+    }
+
     private fun syncNow() {
         val app = getApplication<Application>()
         UsageCollector.collect(app, dwell)
-        SyncLog.syncIfConfigured(app, dwell)
+        multicastLock(app).use { SyncLog.syncIfConfigured(app, dwell) }
     }
 
     /** Runs [block] off the main thread, then re-reads the config and last result. */
@@ -55,15 +68,27 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     block()
-                    dwell.syncConfig()
+                    dwell.syncConfig() to dwell.nearbyDevices()
                 }
             }
             _state.update { state ->
                 outcome.fold(
-                    onSuccess = { state.copy(config = it, history = SyncLog.history(app), busy = false) },
+                    onSuccess = { state.copy(config = it.first, peers = it.second, history = SyncLog.history(app), busy = false) },
                     onFailure = { state.copy(busy = false, error = describe(it)) },
                 )
             }
         }
+    }
+}
+
+fun joinCode(input: String): String {
+    val value = input.trim()
+    if (!value.contains("://")) return value
+    val uri = Uri.parse(value)
+    require(uri.scheme == "dwell" && uri.host == "join" && uri.getQueryParameter("v") == "1") {
+        "That isn't a Dwell join link."
+    }
+    return requireNotNull(uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }) {
+        "The join link has no sync code."
     }
 }

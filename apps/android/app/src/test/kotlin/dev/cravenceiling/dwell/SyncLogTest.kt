@@ -23,7 +23,7 @@ class SyncLogTest {
         SyncLog.record(context, ok(2_000), nowMs = 2_000)
         SyncLog.record(context, ok(1_000), nowMs = 2_100)
         SyncLog.record(context, unreachable, nowMs = 1_500)
-        assertEquals(SyncHistory(lastGood = SyncResult(2_000, "Sent 1, received 2")), SyncLog.history(context))
+        assertEquals(SyncHistory(lastGood = SyncResult(2_000, "Sent 1, received 2", "No nearby devices synced", "Not configured")), SyncLog.history(context))
     }
 
     @Test
@@ -33,12 +33,29 @@ class SyncLogTest {
         SyncLog.record(context, ok(2_500), nowMs = 3_100)
         assertEquals(
             SyncHistory(
-                lastGood = SyncResult(2_500, "Sent 1, received 2"),
-                failure = SyncResult(3_000, "Couldn't reach the server. Check the address and your connection."),
+                lastGood = SyncResult(2_500, "Sent 1, received 2", "No nearby devices synced", "Not configured"),
+                failure = SyncResult(3_000, "Couldn't reach the server. Check the address and your connection.", relay = "Not configured"),
             ),
             SyncLog.history(context),
         )
         SyncLog.record(context, ok(4_000), nowMs = 4_000)
-        assertEquals(SyncHistory(lastGood = SyncResult(4_000, "Sent 1, received 2")), SyncLog.history(context))
+        assertEquals(SyncHistory(lastGood = SyncResult(4_000, "Sent 1, received 2", "No nearby devices synced", "Not configured")), SyncLog.history(context))
+    }
+
+    @Test
+    fun peerErrorsAndRelaySuccessAreStoredSeparately() {
+        SyncLog.record(context, Result.success(SyncReport(4uL, 5uL, 6_000, 0uL, 1uL, listOf("Device did not respond"))), relayConfigured = true)
+        assertEquals(
+            SyncResult(6_000, "Sent 4, received 5", "Synced with 1 nearby device", "Synced", listOf("Device did not respond")),
+            SyncLog.history(context).lastGood,
+        )
+    }
+
+    @Test
+    fun aRelayFailureDoesNotSayTheLanFailed() {
+        SyncLog.record(context, unreachable, nowMs = 7_000, relayConfigured = true, lanOnFailure = "Synced with 1 nearby device")
+        val failure = SyncLog.history(context).failure!!
+        assertEquals("Synced with 1 nearby device", failure.lan)
+        assertEquals("Couldn't reach the server. Check the address and your connection.", failure.relay)
     }
 }

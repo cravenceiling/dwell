@@ -60,7 +60,10 @@ android {
         unitTests.isIncludeAndroidResources = true
         // Robolectric's SDK 36 sandbox reaches into FileDescriptor.
         unitTests.all {
-            it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
+            it.jvmArgs(
+                "--add-exports=java.base/jdk.internal.access=ALL-UNNAMED",
+                "--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED",
+            )
             // Tests that use the core load the host library build-core.sh builds.
             it.systemProperty("jna.library.path", rootProject.file("../../target/release").absolutePath)
         }
@@ -100,6 +103,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.process)
+    implementation(libs.google.code.scanner)
     implementation(libs.androidx.work.runtime)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)

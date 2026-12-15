@@ -8,6 +8,7 @@ import uniffi.dwell_core.Platform
 import uniffi.dwell_core.Summary
 import uniffi.dwell_core.SummaryQuery
 import uniffi.dwell_core.SyncConfig
+import uniffi.dwell_core.PeerInfo
 
 /** Canned data for screenshots and UI work. Debug builds use it when launched with `--ez demo true`. */
 class DemoSource : UsageSource {
@@ -77,5 +78,9 @@ class DemoSource : UsageSource {
 /** What the sync screen shows in demo mode. The server and code are made up, so screenshots show no real secret. */
 fun demoSyncState(nowMs: Long = System.currentTimeMillis()) = SyncState(
     config = SyncConfig("https://sync.example.com", List(14) { "DEMO" }.joinToString("-")),
-    history = SyncHistory(lastGood = SyncResult(nowMs - 4 * 60_000, "Sent 12, received 37")),
+    history = SyncHistory(lastGood = SyncResult(nowMs - 4 * 60_000, "Sent 12, received 37", "Synced with 1 nearby device", "Synced")),
+    peers = listOf(
+        PeerInfo("mac", "MacBook Pro", Platform.MACOS, nowMs, nowMs - 2 * 60_000, true),
+        PeerInfo("linux", "ThinkPad", Platform.LINUX, nowMs - 86_400_000, nowMs - 86_400_000, false),
+    ),
 )
