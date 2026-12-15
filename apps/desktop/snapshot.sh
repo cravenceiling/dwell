@@ -27,6 +27,11 @@ cargo build --locked
 dwell="${CARGO_TARGET_DIR:-$here/target}/debug/dwell"
 shots="$here/screenshots/$os"
 mkdir -p "$shots"
+scroll="$(mktemp "${TMPDIR:-/tmp}/dwell-snapshot-scroll.XXXXXX")"
+trap 'rm -f "$scroll"' EXIT
+cat > "$scroll" <<'JSON'
+[{"t":0.2,"type":"wheel","key":"settings-body","dy":-280}]
+JSON
 for window in dash panel fatal; do
   scenes="$("$dwell" --demo --window "$window" --list-scenes)"
   while IFS= read -r scene; do
@@ -36,7 +41,11 @@ for window in dash panel fatal; do
       settings-*|db-error|track-error) name="$scene-demo" ;;
       *) name="dashboard-$scene-demo" ;;
     esac
-    "$dwell" --demo --window "$window" --scene "$scene" --theme dark --snap "$shots/$name.png"
+    extra=()
+    case "$scene" in
+      settings-relay|settings-off-invalid) extra=(--script "$scroll" --at 1) ;;
+    esac
+    "$dwell" --demo --window "$window" --scene "$scene" --theme dark "${extra[@]}" --snap "$shots/$name.png"
   done <<< "$scenes"
 done
 "$dwell" --demo --scene day --theme light --snap "$shots/dashboard-light-demo.png"
@@ -45,3 +54,6 @@ done
 "$dwell" --demo --window look-away --theme dark --snap "$shots/look-away-demo.png"
 "$dwell" --demo --window look-away --theme light --snap "$shots/look-away-light-demo.png"
 "$dwell" --demo --scene settings-breaks --theme light --snap "$shots/settings-breaks-light-demo.png"
+
+"$dwell" --demo --scene settings-on --theme dark --size 720x560 --snap "$shots/settings-on-small-demo.png"
+"$dwell" --demo --scene settings-qr --theme dark --size 720x560 --snap "$shots/settings-qr-small-demo.png"
