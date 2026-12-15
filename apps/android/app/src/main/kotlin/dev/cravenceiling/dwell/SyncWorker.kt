@@ -21,8 +21,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         } catch (_: CantOpenData) {
             return@withContext Result.failure()
         }
-        UsageCollector.collect(applicationContext, dwell)
-        SyncLog.syncIfConfigured(applicationContext, dwell)
+        multicastLock(applicationContext).use {
+            UsageCollector.collect(applicationContext, dwell)
+            SyncLog.syncIfConfigured(applicationContext, dwell)
+        }
         Result.success()
     }
 
