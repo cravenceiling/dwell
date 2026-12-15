@@ -1,7 +1,7 @@
 pkgname=dwell
 replaces=('spentday')
 conflicts=('spentday')
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Screen time across your devices'
 arch=('x86_64')
