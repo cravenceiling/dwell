@@ -12,6 +12,7 @@ use rune::{
     Align, Color, El, Key, KeyEvent, ScrollSpec, Shadow, Side, Spring, TextStyle, Transition, Tx,
     col, el, row, text,
 };
+use rune_kit::Button;
 use std::time::Duration;
 
 /// One tile's paint: its fill and label ink.
@@ -393,6 +394,24 @@ pub fn popover(s: &Dash, layout: &MapLayout, map_w: f32, dark: bool) -> Option<E
     } else {
         (tile_key(&cell.id), 8.0, Align::Center)
     };
+    let filter = match &cell.kind {
+        CellKind::Item { key, .. } => key
+            .rsplit('/')
+            .next()
+            .and_then(|key| key.strip_prefix("site:"))
+            .filter(|d| !d.is_empty()),
+        CellKind::Other { .. } => None,
+    }
+    .map(|domain| {
+        let domain = domain.to_owned();
+        Button::new("Never Record This Site…")
+            .on_press(move |d: &mut Dash| {
+                d.confirm_filter = Some(domain.clone());
+            })
+            .build(crate::ui::kit(dark))
+            .key("hide-site")
+            .mt(8.0)
+    });
     let held = |d: &mut Dash, inside: bool, tx: &mut Tx| d.popover_hold(inside, tx);
     Some(
         col()
@@ -437,6 +456,7 @@ pub fn popover(s: &Dash, layout: &MapLayout, map_w: f32, dark: bool) -> Option<E
                     .pb(6.0)
                     .child(strip::mini(loaded, cell, width - 28.0, tz, dark)),
             )
-            .child(list),
+            .child(list)
+            .children(filter),
     )
 }

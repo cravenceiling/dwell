@@ -28,6 +28,7 @@ fn off(d: &mut Dash) {
     d.overlay = Overlay::Settings;
     d.settings.config = Some(None);
     d.settings.breaks = Some(Default::default());
+    d.settings.filters = Some(Vec::new());
     d.settings.server = TextEdit::new("https://sync.example.com");
     d.settings.autostart = None;
     d.settings.safari = None;
@@ -40,6 +41,12 @@ fn on(d: &mut Dash) {
     }));
 }
 const CODE: &str = "7KQ2-M3XP-R2D9-WF4H-B8TN-C6JV-Q1ZE-HY5G-4MRA-T0VD-9XKP-E3NW-J7FB-2QHS";
+/// Hidden Sites is the last section, below the sheet's fold at the test window's height.
+fn scroll_down(rt: &mut Runtime<Dash>) {
+    let (x, y) = rt.find("settings").unwrap();
+    rt.wheel(x, y, -1_000.0);
+    rt.frame(0.0);
+}
 fn click(rt: &mut Runtime<Dash>, key: &str) {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -235,9 +242,22 @@ struct FailOnce {
     demo: Demo,
     fail_breaks: bool,
     failed: std::sync::atomic::AtomicBool,
+    fail_filters: bool,
 }
 
 impl crate::store::Store for FailOnce {
+    fn site_filters(&self) -> Result<Vec<String>, dwell_core::DwellError> {
+        if self.fail_filters && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err(dwell_core::DwellError::Storage("locked".into()));
+        }
+        self.demo.site_filters()
+    }
+    fn add_site_filter(&self, site: String) -> Result<String, dwell_core::DwellError> {
+        self.demo.add_site_filter(site)
+    }
+    fn remove_site_filter(&self, domain: String) -> Result<(), dwell_core::DwellError> {
+        self.demo.remove_site_filter(domain)
+    }
     fn day(
         &self,
         q: dwell_core::DayQuery,
@@ -254,7 +274,10 @@ impl crate::store::Store for FailOnce {
         self.demo.new_sync_code()
     }
     fn sync_config(&self) -> Result<Option<SyncConfig>, dwell_core::DwellError> {
-        if !self.fail_breaks && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if !self.fail_breaks
+            && !self.fail_filters
+            && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
             return Err(dwell_core::DwellError::Storage("locked".into()));
         }
         self.demo.sync_config()
@@ -293,6 +316,7 @@ fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
                 demo: Demo::new(),
                 fail_breaks,
                 failed: Default::default(),
+                fail_filters: false,
             }),
             demo: true,
             tz: jiff::tz::TimeZone::UTC,
@@ -314,6 +338,7 @@ fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
         assert!(!rt.state.settings.working);
         assert_eq!(rt.state.settings.config.is_some(), fail_breaks);
         assert_eq!(rt.state.settings.breaks.is_some(), !fail_breaks);
+        assert_eq!(rt.state.settings.filters, Some(vec![]));
         assert_eq!(rt.find("break-reminder").is_some(), !fail_breaks);
         assert_eq!(rt.find("server").is_some(), fail_breaks);
         assert!(
@@ -371,4 +396,87 @@ fn reminder_toggle_and_preset_store_literal_values_without_platform_rows() {
             break_ms: 300_000,
         }
     );
+}
+
+#[test]
+fn adding_and_removing_a_filter_updates_its_row() {
+    let mut rt = runtime(off, true);
+    rt.update(|d, _| {
+        d.settings
+            .filter_input
+            .replace_text("https://www.Example.com/x")
+    });
+    rt.frame(0.0);
+    scroll_down(&mut rt);
+    click(&mut rt, "add-filter");
+    assert_eq!(
+        rt.state.settings.filters.as_ref().unwrap(),
+        &["example.com"]
+    );
+    assert!(rt.find("filter-example.com").is_some());
+    assert_eq!(rt.state.settings.filter_input.text, "");
+    click(&mut rt, "remove-filter-example.com");
+    assert_eq!(
+        rt.state.settings.filters.as_ref().unwrap(),
+        &Vec::<String>::new()
+    );
+    assert!(rt.find("filter-example.com").is_none());
+}
+
+#[test]
+fn invalid_filter_shows_the_problem_below_the_input() {
+    let mut rt = runtime(off, true);
+    rt.update(|d, _| d.settings.filter_input.replace_text("cats"));
+    rt.frame(0.0);
+    scroll_down(&mut rt);
+    click(&mut rt, "add-filter");
+    let problem = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("filter-problem"))
+        .unwrap();
+    assert_eq!(
+        problem.text.as_deref(),
+        Some("Enter a website domain, such as example.com.")
+    );
+}
+
+#[test]
+fn a_filter_load_failure_keeps_sync_settings_and_has_its_own_message() {
+    let shared = Arc::new(Shared {
+        store: Arc::new(FailOnce {
+            demo: Demo::new(),
+            fail_breaks: false,
+            failed: Default::default(),
+            fail_filters: true,
+        }),
+        demo: true,
+        tz: jiff::tz::TimeZone::UTC,
+        icons: icons::Seeds::default(),
+        sync: Mutex::default(),
+        breaks: Mutex::default(),
+        ui: OnceLock::new(),
+    });
+    let dash = Dash::new(shared, jiff::civil::date(2026, 10, 28));
+    let mut rt = Runtime::new(
+        dash,
+        |d, cx| {
+            let mut popups = Vec::new();
+            let settings = view(d, crate::ui::kit(cx.system_dark()), &mut popups);
+            rune_kit::root(settings, popups)
+        },
+        (720.0, 560.0),
+        Env::new(true, 1.0),
+    );
+    rt.update(open);
+    assert_eq!(rt.state.settings.config, Some(None));
+    assert_eq!(rt.state.settings.error, None);
+    assert_eq!(rt.state.settings.filters, None);
+    assert_eq!(
+        rt.state.settings.filter_error.as_deref(),
+        Some("Dwell couldn't read its database. locked")
+    );
+    rt.update(open);
+    assert_eq!(rt.state.settings.filters, Some(vec![]));
+    assert_eq!(rt.state.settings.filter_error, None);
 }

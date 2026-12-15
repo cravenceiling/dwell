@@ -53,6 +53,14 @@ Hints stamped more than a day ahead of the system clock are dropped. Hints are k
 
 `domain` is the URL host with `www.`, `m.` and `mobile.` stripped.
 
+### Site filters
+
+`site_filters()` lists normalized domains stored as JSON in `meta.site_filters`, with `set_at_ms` and `set_by`. Adding a filter hides the domain and its subdomains, while an IP address matches only itself. The list holds at most 200 sorted, distinct entries. It syncs inside encrypted batches; the greatest `(set_at_ms, set_by)` wins. Local changes use at least the previous timestamp plus one.
+
+Hidden hints become no-page hints, so the previous site's time ends at once. Heartbeats filter before comparing activity keys, and interval pieces and incoming spans use the same matching rule. Browser time keeps counting without a site name.
+
+Adding a filter also scrubs existing spans and hints and deletes matching site goals in one write transaction. Own spans receive new revisions and keep their local interval ownership; remote copies lose their domain without changing their owner's revision. A pull that adopts a list runs the same scrub, and the following push publishes any resulting own revisions. SQLite uses `secure_delete`. The first local or remote filter addition runs `VACUUM` outside the transaction to clear bytes left by older builds, even when no live rows match. The `filters_vacuumed` meta flag records success, so later scrubs need no VACUUM. Maintenance runs through a separate connection without holding the Store mutex. A failed VACUUM is logged and retried at the end of `sync_now()` while filters remain. A truncated WAL checkpoint follows each scrub; a busy result leaves a pending meta flag for another attempt at the end of `sync_now()`. A zero `journal_size_limit` also truncates the WAL when SQLite resets it. Maintenance errors do not fail an already committed filter change or pull. Removing a filter never restores old names. The list itself stays in plain text on the device. Old encrypted server batches are retained, so every incoming span is filtered even when its batch predates the list.
+
 ### Canonical apps
 
 The same app has different ids per platform (`com.google.Chrome`, `google-chrome`, `com.android.chrome`). `apps.rs` maps known ids to one canonical key and display name so the dashboard can group "Chrome" across devices. Unknown ids stay as they are.
@@ -104,16 +112,16 @@ Rune owns one full-screen overlay per launch-time display. Hidden overlays relea
 - One random 32-byte **sync secret** per account, shown to the user as a sync code. Joining a device means pasting the code.
 - The code is 56 Crockford base32 symbols in 14 groups of 4: the 256 secret bits, then a 24-bit check made of the first 3 bytes of SHA-256 of the secret. A mistyped code passes the check about once in 16.7 million, so a typo fails with `InvalidSyncCode` instead of quietly joining a new, empty account. Input is case-insensitive, ignores spaces and dashes, and reads `O` as `0` and `I` and `L` as `1`.
 - HKDF-SHA256, with the salt `dwell-sync-v1`, derives `space_id` (server namespace), `auth_token` (bearer token, the server stores its SHA-256 on first use), and `enc_key`.
-- A **batch** is JSON `{ device, spans }`, encrypted with XChaCha20-Poly1305 (random nonce, AAD = `space_id || device_id`). The server never sees app names, domains or device names.
+- A **batch** is JSON `{ device, spans, filters? }`, encrypted with XChaCha20-Poly1305 (random nonce, AAD = `space_id || device_id`). The server never sees app names, domains or device names.
 - The server URL must be `https://`, unless the host is loopback, `localhost` or a private IP literal (10/8, 172.16/12, 192.168/16, fc00::/7). Plain `http://` to any other host fails with `InvalidArgument`, `.local` names included: a name over plain http would go wherever mDNS or DNS answers, and checking every answer would mean resolving the name in the core and dialing the checked address. Plain `http://localhost` is stored as `http://127.0.0.1`, so no lookup happens for it. A server that listens only on `[::1]` must be entered as `http://[::1]:<port>`. The client follows no redirects, so a server cannot move it to plain `http://` or to an address the rule refuses. A 3xx answer is an error.
 - `rev` comes from `MAX(rev) + 1` inside the write transaction (`BEGIN IMMEDIATE`), so two handles on one database file never reuse a rev.
-- `sync_now()` pushes local spans with `rev > pushed_rev`, then pulls batches after the stored server cursor and upserts them. Both directions are idempotent, so a crash mid-sync just repeats work.
-- A push batch holds at most 2000 spans and at most about 3 MiB of plaintext JSON, which seals to about 4 MiB, half the server's body cap. It always holds at least one span, and the field limits above keep one span far below the cap.
+- `sync_now()` pulls batches after the stored server cursor and upserts them before pushing local spans with `rev > pushed_rev`. This applies filters learned while offline before uploading those spans, including scrubbed revisions. Both directions are idempotent, so a crash mid-sync just repeats work.
+- A push batch holds at most 2000 spans and at most about 3 MiB of plaintext JSON, which seals to about 4 MiB, half the server's body cap. A changed filter list can travel in a batch with no spans. Other batches hold at least one span, and the field limits above keep one span far below the cap. Filter bytes count toward the budget.
 - `sync_now()` calls on one `Dwell` run one at a time. A second call waits for the first, then runs, so a UI sync and a background sync never push the same batch twice.
-- `sync_now()` still pulls when the push fails, then returns the push error, so one device that cannot upload still receives everyone else's data.
+- `sync_now()` completes the pull before attempting a push. A failed pull skips the push and returns the pull error, so activity cannot upload before learning the latest filters. Batches already pulled advance the cursor, so the next sync continues from there. If the pull succeeds and the push fails, the push error is returned.
 - A pulled batch that will not decrypt or parse is skipped for good. The cursor moves past it, and `SyncReport::skipped_batches` counts it. A device `platform` this build does not know reads as `linux` instead of failing the batch.
 - **Cursor recovery.** Cursors are not authenticated, so a server or anything between it and the device can send a batch that fails to open with a cursor far ahead, such as `i64::MAX`. Skipping it moves the stored cursor there, and without recovery the device would ask for batches after it forever. So every pull response carries `head`, the newest cursor the server holds for the space. When the stored cursor is past `head`, the device resets it to 0 and reads the whole space again. Merging is idempotent by `rev`, so the rescan only costs bandwidth. It happens at most once per `sync_now`, so a server that keeps sending a low `head` cannot loop a sync. A server that keeps lying can still withhold batches, which it can always do.
-- `set_sync_config` writes the config, resets `pushed_rev` and the pull cursor, and bumps a sync generation in one transaction. Every position write and merge checks the generation its sync started with and is dropped on a mismatch, so a sync still running for the old account writes nothing into the new one. Each push batch is read in the same read transaction as that check, so the old account never receives activity recorded after the switch.
+- `set_sync_config` writes the config, resets `pushed_rev`, `filters_pushed` and the pull cursor, and bumps a sync generation in one transaction. Every position write and merge checks the generation its sync started with and is dropped on a mismatch, so a sync still running for the old account writes nothing into the new one. Each push batch is read in the same read transaction as that check, so the old account never receives activity recorded after the switch.
 
 ### Server API
 
@@ -143,7 +151,7 @@ iOS is out of scope for now, because Apple doesn't let apps export Screen Time d
 
 ## Not yet
 
-Web dashboard, compaction of old server batches, per-domain privacy filters, mapping apps to services (YouTube app and youtube.com as one row), Windows, iOS.
+Web dashboard, compaction of old server batches, mapping apps to services (YouTube app and youtube.com as one row), Windows, iOS.
 
 ## Extension protocol
 

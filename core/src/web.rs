@@ -183,6 +183,9 @@ pub fn record_hint(
     if at_ms > now_ms().saturating_add(MAX_HINT_LEAD_MS) {
         return Ok(());
     }
+    let domain = crate::filters::Filters::load(store)?
+        .admit(Some(domain))
+        .unwrap_or_default();
     let (key, known) = hint_browser(browser);
     store.add_hint(at_ms, &key, known, &domain)?;
     prune(store)

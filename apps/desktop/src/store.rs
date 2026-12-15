@@ -6,6 +6,9 @@ use dwell_core::{
 };
 
 pub trait Store: Send + Sync {
+    fn site_filters(&self) -> Result<Vec<String>, DwellError>;
+    fn add_site_filter(&self, site: String) -> Result<String, DwellError>;
+    fn remove_site_filter(&self, domain: String) -> Result<(), DwellError>;
     fn day(&self, query: DayQuery) -> Result<DayDetail, DwellError>;
     fn summary(&self, query: SummaryQuery) -> Result<Summary, DwellError>;
     fn new_sync_code(&self) -> String;
@@ -19,6 +22,15 @@ pub trait Store: Send + Sync {
 }
 
 impl Store for Dwell {
+    fn site_filters(&self) -> Result<Vec<String>, DwellError> {
+        Dwell::site_filters(self)
+    }
+    fn add_site_filter(&self, site: String) -> Result<String, DwellError> {
+        Dwell::add_site_filter(self, site)
+    }
+    fn remove_site_filter(&self, domain: String) -> Result<(), DwellError> {
+        Dwell::remove_site_filter(self, domain)
+    }
     fn day(&self, query: DayQuery) -> Result<DayDetail, DwellError> {
         Dwell::day(self, query)
     }
@@ -52,6 +64,32 @@ impl Store for Dwell {
 }
 
 impl Store for Demo {
+    fn site_filters(&self) -> Result<Vec<String>, DwellError> {
+        Ok(self.filters.lock().unwrap().clone())
+    }
+    fn add_site_filter(&self, site: String) -> Result<String, DwellError> {
+        let domain = dwell_core::Filters::normalize(&site)?;
+        let mut filters = self.filters.lock().unwrap();
+        if !filters.contains(&domain) {
+            if filters.len() >= 200 {
+                return Err(DwellError::InvalidArgument(
+                    "At most 200 hidden sites.".into(),
+                ));
+            }
+            filters.push(domain.clone());
+            filters.sort();
+        }
+        let hidden = dwell_core::Filters {
+            domains: vec![domain.clone()],
+            ..Default::default()
+        };
+        self.goals.lock().unwrap().retain(|g| !matches!(&g.target, dwell_core::GoalTarget::Site { domain } if hidden.hides(domain)));
+        Ok(domain)
+    }
+    fn remove_site_filter(&self, domain: String) -> Result<(), DwellError> {
+        self.filters.lock().unwrap().retain(|d| d != &domain);
+        Ok(())
+    }
     fn day(&self, query: DayQuery) -> Result<DayDetail, DwellError> {
         Ok(Demo::day(self, query))
     }

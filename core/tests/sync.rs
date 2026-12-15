@@ -35,6 +35,7 @@ type Hold = Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>;
 #[derive(Default)]
 struct Proxy {
     fail_push: AtomicBool,
+    fail_pull: AtomicBool,
     hold_next_push: Hold,
     hold_next_pull: Hold,
     poison_next_pull: AtomicBool,
@@ -80,6 +81,10 @@ fn forward(agent: &ureq::Agent, shared: &Proxy, upstream: &str, mut request: tin
             .header("Content-Type", "application/json")
             .send(body)
     } else {
+        if shared.fail_pull.load(Ordering::SeqCst) {
+            let _ = request.respond(tiny_http::Response::empty(502));
+            return;
+        }
         agent.get(&target).header("Authorization", &auth).call()
     };
     let mut response = response.unwrap();
@@ -694,7 +699,7 @@ fn spans_with_huge_urls_and_app_names_still_sync() {
 }
 
 #[test]
-fn a_failing_push_still_pulls() {
+fn a_successful_pull_and_failed_push_returns_the_push_error() {
     let dir = tempfile::tempdir().unwrap();
     let (server, proxy) = start_proxy(start_server(&dir));
     let a = open(&dir, "a.db", "A", Platform::Macos);
@@ -824,4 +829,105 @@ fn a_poisoned_pull_cursor_recovers_on_the_next_sync() {
     assert_eq!((recovered.pulled_spans, recovered.skipped_batches), (2, 0));
     assert_eq!(devices_of(&b, day()), vec![("A".to_owned(), 40_000)]);
     assert_eq!(counts(b.sync_now().unwrap()), (0, 0));
+}
+
+#[test]
+fn filters_scrub_both_owners_and_sync_removal_and_new_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir);
+    let a = open(&dir, "a.db", "A", Platform::Linux);
+    let b = open(&dir, "b.db", "B", Platform::Android);
+    let c = open(&dir, "c.db", "C", Platform::Linux);
+    let code = a.new_sync_code();
+    join(&server, &code, &[&a, &b]);
+    a.record_interval(0, 20_000, chrome("google-chrome", Some("mail.example.com")))
+        .unwrap();
+    b.record_interval(
+        30_000,
+        60_000,
+        chrome("com.android.chrome", Some("example.com")),
+    )
+    .unwrap();
+    a.sync_now().unwrap();
+    b.sync_now().unwrap();
+    a.sync_now().unwrap();
+    let b_rev = b.recent_spans(1).unwrap()[0].rev;
+    a.add_site_filter("example.com".into()).unwrap();
+    a.sync_now().unwrap();
+    b.sync_now().unwrap();
+    a.sync_now().unwrap();
+    for m in [&a, &b] {
+        let s = m.summary(day()).unwrap();
+        assert_eq!(s.total_ms, 50_000);
+        assert_eq!(s.sites, []);
+        assert_eq!(m.site_filters().unwrap(), ["example.com"]);
+        let spans = m.recent_spans(10).unwrap();
+        assert!(spans.iter().all(|s| s.domain.is_none()));
+        assert!(
+            spans
+                .iter()
+                .find(|s| s.device_id == b.device().id)
+                .unwrap()
+                .rev
+                > b_rev
+        );
+    }
+    join(&server, &code, &[&c]);
+    c.sync_now().unwrap();
+    assert_eq!(c.summary(day()).unwrap().sites, []);
+    assert_eq!(c.summary(day()).unwrap().total_ms, 50_000);
+    b.remove_site_filter("example.com".into()).unwrap();
+    b.sync_now().unwrap();
+    a.sync_now().unwrap();
+    c.sync_now().unwrap();
+    assert_eq!(a.site_filters().unwrap(), Vec::<String>::new());
+    assert_eq!(c.site_filters().unwrap(), Vec::<String>::new());
+    assert_eq!(a.summary(day()).unwrap().sites, []);
+}
+
+#[test]
+fn filter_only_batches_sync_and_latest_list_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir);
+    let a = open(&dir, "a.db", "A", Platform::Linux);
+    let b = open(&dir, "b.db", "B", Platform::Android);
+    join(&server, &a.new_sync_code(), &[&a, &b]);
+    a.add_site_filter("example.com".into()).unwrap();
+    a.sync_now().unwrap();
+    b.sync_now().unwrap();
+    assert_eq!(b.site_filters().unwrap(), ["example.com"]);
+    a.add_site_filter("old.example".into()).unwrap();
+    b.remove_site_filter("example.com".into()).unwrap();
+    b.add_site_filter("new.example".into()).unwrap();
+    a.sync_now().unwrap();
+    b.sync_now().unwrap();
+    a.sync_now().unwrap();
+    assert_eq!(a.site_filters().unwrap(), ["new.example"]);
+    assert_eq!(b.site_filters().unwrap(), ["new.example"]);
+}
+
+#[test]
+fn a_failed_pull_skips_the_push_and_returns_the_pull_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, proxy) = start_proxy(start_server(&dir));
+    let a = open(&dir, "a.db", "A", Platform::Linux);
+    let b = open(&dir, "b.db", "B", Platform::Linux);
+    join(&server, &a.new_sync_code(), &[&a, &b]);
+    a.record_interval(0, 10_000, chrome("google-chrome", None))
+        .unwrap();
+    proxy.fail_pull.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        a.sync_now(),
+        Err(DwellError::Server { status: 502, .. })
+    ));
+    proxy.fail_pull.store(false, Ordering::SeqCst);
+    assert_eq!(counts(b.sync_now().unwrap()), (0, 0));
+    a.record_interval(20_000, 30_000, chrome("google-chrome", None))
+        .unwrap();
+    proxy.fail_pull.store(true, Ordering::SeqCst);
+    proxy.fail_push.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        a.sync_now(),
+        Err(DwellError::Server { status: 502, .. })
+    ));
 }

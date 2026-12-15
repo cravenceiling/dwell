@@ -40,4 +40,15 @@ class DemoModeTest {
             }
         }
     }
+    @Test
+    fun mainActivityOpensHiddenSitesAndReturnsToTheDashboard() {
+        val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java).putExtra("demo", true)
+        ActivityScenario.launch<MainActivity>(intent).use {
+            compose.onNodeWithContentDescription("Hidden sites").performClick()
+            compose.onNodeWithText("Website domain").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.onNodeWithText("Dwell").assertIsDisplayed()
+        }
+    }
+
 }

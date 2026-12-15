@@ -28,6 +28,10 @@ pub struct Prefs {
     pub breaks: Option<BreakReminder>,
     pub breaks_busy: bool,
     pub breaks_picking: Option<bool>,
+    pub filters: Option<Vec<String>>,
+    pub filter_input: TextEdit,
+    pub filter_error: Option<String>,
+    pub filter_busy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +59,10 @@ impl Prefs {
             autostart: None,
             autostart_busy: false,
             safari: platform::read_pref(Pref::RecordSafariSites),
+            filters: None,
+            filter_input: TextEdit::new(""),
+            filter_error: None,
+            filter_busy: false,
         }
     }
 
@@ -88,7 +96,9 @@ pub fn open(d: &mut Dash, tx: &mut Tx) {
 /// Loads the saved sync config and the login item state, once. A failed load retries on the
 /// next open.
 pub fn load(d: &mut Dash, tx: &mut Tx) {
-    if (d.settings.config.is_some() && d.settings.breaks.is_some()) || d.settings.working {
+    if (d.settings.config.is_some() && d.settings.breaks.is_some() && d.settings.filters.is_some())
+        || d.settings.working
+    {
         return;
     }
     d.settings.working = true;
@@ -103,9 +113,13 @@ pub fn load(d: &mut Dash, tx: &mut Tx) {
             .store
             .break_reminder()
             .map_err(|e| crate::format::error("load break reminders", &e));
-        (config, breaks, platform::autostart())
+        let filters = shared
+            .store
+            .site_filters()
+            .map_err(|e| crate::format::error("load hidden sites", &e));
+        (config, breaks, filters, platform::autostart())
     };
-    let loaded = |d: &mut Dash, (config, breaks, autostart), _: &mut Tx| {
+    let loaded = |d: &mut Dash, (config, breaks, filters, autostart), _: &mut Tx| {
         let autostart: Option<bool> = autostart;
         let config: Result<Option<SyncConfig>, String> = config;
         let breaks: Result<BreakReminder, String> = breaks;
@@ -128,6 +142,13 @@ pub fn load(d: &mut Dash, tx: &mut Tx) {
             _ if d.settings.breaks.is_some() => {}
             Ok(breaks) => d.settings.breaks = Some(breaks),
             Err(error) => d.settings.error = Some(error),
+        }
+        match filters {
+            Ok(filters) => {
+                d.settings.filters = Some(filters);
+                d.settings.filter_error = None;
+            }
+            Err(error) => d.settings.filter_error = Some(error),
         }
         true
     };
@@ -170,6 +191,59 @@ fn save_breaks(d: &mut Dash, config: BreakReminder, tx: &mut Tx) {
         Some(ui) => crate::jobs::spawn(ui.dash.clone(), save, saved),
         None => {
             saved(d, save(), tx);
+        }
+    }
+}
+
+pub fn change_filter(d: &mut Dash, site: String, add: bool, tx: &mut Tx) {
+    d.confirm_filter = None;
+    if d.settings.filter_busy {
+        return;
+    }
+    d.settings.filter_busy = true;
+    d.settings.filter_error = None;
+    let shared = d.shared.clone();
+    let change = move || {
+        if add {
+            shared.store.add_site_filter(site)?;
+        } else {
+            shared.store.remove_site_filter(site)?;
+        }
+        shared.store.site_filters()
+    };
+    let done =
+        move |d: &mut Dash, result: Result<Vec<String>, dwell_core::DwellError>, tx: &mut Tx| {
+            d.settings.filter_busy = false;
+            match result {
+                Ok(filters) => {
+                    d.settings.filters = Some(filters);
+                    if add {
+                        d.settings.filter_input.replace_text("");
+                    }
+                    d.popover = None;
+                    d.hovered = None;
+                    d.load = crate::ui::dash::Load::Loading;
+                    d.week = crate::ui::dash::WeekLoad::Loading;
+                    d.refresh(tx);
+                    if let Some(ui) = d.shared.ui.get() {
+                        ui.panel.update_if(|p, tx| p.refresh(tx));
+                        sync::run(&d.shared, Trigger::Manual);
+                    }
+                }
+                Err(error) => {
+                    d.settings.filter_error = Some(match error {
+                        dwell_core::DwellError::InvalidArgument(message) => message,
+                        error => crate::format::error("save hidden sites", &error),
+                    });
+                    open(d, tx);
+                }
+            }
+            true
+        };
+    match d.shared.ui.get() {
+        Some(ui) => crate::jobs::spawn(ui.dash.clone(), change, done),
+        None => {
+            done(d, change(), tx);
         }
     }
 }
@@ -791,6 +865,82 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
             }
             form = form.child(choices);
         }
+    }
+    form = form
+        .child(el().w_full().h(1.0).fill(k.c.border_weak))
+        .child(text("Hidden Sites").font(font::TITLE).color(k.c.text_base))
+        .child(text("Dwell records no site name for these. Time still counts for the browser. Sites already recorded lose their name on all your devices.")
+            .font(font::BODY).color(k.c.text_muted).wrap().w_full());
+    for domain in p.filters.iter().flatten() {
+        let remove = domain.clone();
+        form = form.child(
+            row()
+                .key(format!("filter-{domain}"))
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text(domain)
+                        .font(font::BODY)
+                        .color(k.c.text_base)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    Button::new("Remove")
+                        .disabled(p.filter_busy)
+                        .on_press_tx(move |d: &mut Dash, tx| {
+                            change_filter(d, remove.clone(), false, tx)
+                        })
+                        .build(k)
+                        .key(format!("remove-filter-{domain}")),
+                ),
+        );
+    }
+    form = form.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(
+                TextInput::new(&p.filter_input)
+                    .label("Website domain")
+                    .placeholder("example.com")
+                    .width(None)
+                    .disabled(p.filter_busy || p.filters.is_none())
+                    .invalid(p.filter_error.is_some())
+                    .on_edit(|d: &mut Dash| &mut d.settings.filter_input)
+                    .on_submit(|d: &mut Dash, tx| {
+                        change_filter(d, d.settings.filter_input.text.clone(), true, tx)
+                    })
+                    .build(k)
+                    .grow(1.0)
+                    .key("filter-input"),
+            )
+            .child(
+                Button::new("Add")
+                    .disabled(
+                        p.filter_busy
+                            || p.filters.is_none()
+                            || p.filter_input.text.trim().is_empty(),
+                    )
+                    .on_press_tx(|d: &mut Dash, tx| {
+                        change_filter(d, d.settings.filter_input.text.clone(), true, tx)
+                    })
+                    .build(k)
+                    .key("add-filter"),
+            ),
+    );
+    if let Some(error) = &p.filter_error {
+        form = form.child(
+            text(error)
+                .key("filter-problem")
+                .role("alert")
+                .font(font::BODY)
+                .color(k.c.danger.fg)
+                .wrap()
+                .w_full(),
+        );
     }
     let card = col()
         .key("settings")

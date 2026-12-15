@@ -83,6 +83,12 @@ Tag and manual Release workflow runs require the signing secrets, and the releas
 
 The workflow takes `versionName` from the shared release version and sets `versionCode` to `major * 10000 + minor * 100 + patch`. Use a higher version for every release, with minor and patch below 100 and a version code between 1 and 2100000000. Prerelease suffixes are rejected. Local builds still default to version name `0.1.0` and code `1`. A local release build therefore can't replace an installed release download, because Android refuses the lower code. Pass `-PdwellVersionName` and `-PdwellVersionCode` with a higher version to install over it.
 
+## Hidden sites
+
+Open Hidden sites from the dashboard's top bar to add or remove domains. Hidden sites and their subdomains keep counting as browser time without a site name. Adding one removes its name from existing activity on all synced devices and deletes its site goals. Removing it only records names for new time. The list itself is stored locally as plain text and syncs encrypted.
+
+Gradle runs `build-core.sh` before each build to rebuild both Android libraries and regenerate UniFFI Kotlin bindings. Run `./gradlew testDebugUnitTest assembleDebug` for local checks.
+
 ## Permissions
 
 The app asks for Usage access, which it needs for per-app time. The website service is optional and off by default. If its switch is greyed out on Android 13 or later, open App info, then ⋮, then Allow restricted settings. Sites are recorded for Chrome, Firefox and DuckDuckGo. Other browsers get app time only, because Dwell can't yet tell their private tabs apart.

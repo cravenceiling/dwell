@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -81,6 +82,7 @@ class DashboardActions(
     val selectRange: (DayRange) -> Unit,
     val selectDevice: (String?) -> Unit,
     val openSync: () -> Unit,
+    val openHiddenSites: () -> Unit,
     val grantUsageAccess: () -> Unit,
     val enableWebTracking: () -> Unit,
     val openAppInfo: () -> Unit,
@@ -99,6 +101,7 @@ fun DashboardScreen(state: DashboardState, actions: DashboardActions) {
             TopAppBar(
                 title = { Text("Dwell", fontWeight = FontWeight.SemiBold) },
                 actions = {
+                    IconButton(onClick = actions.openHiddenSites) { Icon(Icons.Outlined.VisibilityOff, contentDescription = "Hidden sites") }
                     IconButton(onClick = actions.openSync) { Icon(Icons.Outlined.Sync, contentDescription = "Sync settings") }
                 },
                 scrollBehavior = scroll,

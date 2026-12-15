@@ -3,8 +3,8 @@
 use sha2::{Digest, Sha256};
 
 use crate::store::{Span, Store, meta};
-use crate::web;
 use crate::{Activity, DwellError, Millis};
+use crate::{filters::Filters, web};
 
 /// Heartbeats further apart than this close the open span.
 pub const MAX_GAP_MS: Millis = 30_000;
@@ -22,6 +22,7 @@ fn new_span(
     end_ms: Millis,
     app: &App,
     domain: Option<String>,
+    filters: &Filters,
 ) -> Span {
     Span {
         device_id: String::new(),
@@ -30,7 +31,7 @@ fn new_span(
         end_ms,
         app_id: app.id.clone(),
         app_name: app.name.clone(),
-        domain,
+        domain: filters.admit(domain),
         rev: 0,
     }
 }
@@ -76,7 +77,15 @@ pub fn heartbeat(store: &mut Store, at_ms: Millis, activity: Option<Activity>) -
         Some(domain) => domain.clone(),
         None => web::domain_at(store, &app.id, at_ms)?,
     };
-    let mut candidate = new_span(uuid::Uuid::new_v4().to_string(), at_ms, at_ms, &app, domain);
+    let filters = Filters::load(store)?;
+    let mut candidate = new_span(
+        uuid::Uuid::new_v4().to_string(),
+        at_ms,
+        at_ms,
+        &app,
+        domain,
+        &filters,
+    );
 
     let open = open_span(store)?;
     // The clock stepped back or a callback arrived late. Time before the
@@ -152,6 +161,7 @@ pub fn record_interval(
         }],
         None => web::split_interval(store, &app.id, start_ms, end_ms)?,
     };
+    let filters = Filters::load(store)?;
     let spans = pieces
         .into_iter()
         .map(|piece| {
@@ -161,6 +171,7 @@ pub fn record_interval(
                 piece.end_ms,
                 &app,
                 piece.domain,
+                &filters,
             )
         })
         .collect();

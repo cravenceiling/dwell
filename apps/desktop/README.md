@@ -167,6 +167,10 @@ Turn on Settings > General > Look-away reminders to dim every screen after conti
 
 Only displays connected at launch are covered. Restart Dwell after adding a monitor. Linux sends a desktop notification if the overlay cannot appear. Demo and headless runs do not start reminders.
 
+## Hidden sites
+
+Settings > Hidden Sites accepts a domain or web address. Dwell records time for that browser without the site's name, including its subdomains. Adding one removes existing names on all synced devices and deletes matching site goals. A site's card also offers Never Record This Site. Removing a filter only lets new time record the name again. The filter list is stored locally as plain text and syncs encrypted.
+
 ## Data and permissions
 
 `DWELL_DB` selects another database on both platforms, including release builds. Without it, macOS uses `~/Library/Application Support/Dwell/dwell.db`; Linux uses `$XDG_DATA_HOME/dwell/dwell.db`, with `~/.local/share` as the fallback. The default data folder is created and reset to mode `0700` on startup. Failure to make it private is a startup error. An override leaves its parent folder alone. The core keeps database files and sidecars at `0600` because they contain the sync code.

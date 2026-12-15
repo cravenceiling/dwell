@@ -50,6 +50,7 @@ pub fn run(shared: &Arc<Shared>, trigger: Trigger) {
     let generation = {
         let mut s = shared.sync.lock().unwrap();
         if s.running {
+            s.resync_when_done = true;
             return;
         }
         s.running = true;
@@ -91,7 +92,13 @@ pub fn run(shared: &Arc<Shared>, trigger: Trigger) {
         broadcast(&shared);
         // A failed pull can still have changed local data before it failed.
         if let Some(ui) = shared.ui.get() {
-            ui.dash.update_if(|d, tx| d.refresh(tx));
+            let filters = shared.store.site_filters();
+            ui.dash.update_if(move |d, tx| {
+                if let Ok(filters) = filters {
+                    d.settings.filters = Some(filters);
+                }
+                d.refresh(tx)
+            });
             ui.panel.update_if(|p, tx| p.refresh(tx));
         }
         if again {
@@ -208,6 +215,15 @@ mod tests {
         fail_run: AtomicBool,
     }
     impl Store for Fake {
+        fn site_filters(&self) -> Result<Vec<String>, DwellError> {
+            Ok(vec![])
+        }
+        fn add_site_filter(&self, _: String) -> Result<String, DwellError> {
+            unreachable!()
+        }
+        fn remove_site_filter(&self, _: String) -> Result<(), DwellError> {
+            unreachable!()
+        }
         fn day(&self, q: DayQuery) -> Result<DayDetail, DwellError> {
             Ok(Demo::new().day(q))
         }
@@ -303,16 +319,19 @@ mod tests {
         }
     }
     #[test]
-    fn duplicate_run_is_dropped() {
+    fn duplicate_runs_queue_one_resync() {
         let (s, f, started, release) = fake();
         run(&s, Trigger::Manual);
         assert_eq!(started.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
         run(&s, Trigger::Manual);
         run(&s, Trigger::Auto);
         assert_eq!(f.calls.load(Ordering::SeqCst), 1);
-        assert!(!s.sync.lock().unwrap().resync_when_done);
+        assert!(s.sync.lock().unwrap().resync_when_done);
+        release.send(()).unwrap();
+        assert_eq!(started.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
         release.send(()).unwrap();
         wait_idle(&s);
+        assert_eq!(f.calls.load(Ordering::SeqCst), 2);
         assert!(matches!(
             s.sync.lock().unwrap().last,
             Some(LastSync::Ok { .. })

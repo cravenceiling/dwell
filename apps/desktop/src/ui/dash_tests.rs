@@ -761,6 +761,15 @@ fn candidates_skip_targets_that_have_goals() {
 struct RejectGoals(Demo);
 
 impl crate::store::Store for RejectGoals {
+    fn site_filters(&self) -> Result<Vec<String>, dwell_core::DwellError> {
+        self.0.site_filters()
+    }
+    fn add_site_filter(&self, site: String) -> Result<String, dwell_core::DwellError> {
+        self.0.add_site_filter(site)
+    }
+    fn remove_site_filter(&self, domain: String) -> Result<(), dwell_core::DwellError> {
+        self.0.remove_site_filter(domain)
+    }
     fn day(&self, q: dwell_core::DayQuery) -> Result<DayDetail, dwell_core::DwellError> {
         Ok(self.0.day(q))
     }
@@ -1245,4 +1254,115 @@ fn goal_names_follow_the_week_and_dots_name_their_days() {
         .unwrap()
         .label;
     assert_eq!(label.as_deref(), Some("Xcode, 1 hour 0 minutes"));
+}
+
+#[test]
+fn never_record_action_only_appears_on_named_site_cards() {
+    let mut rt = runtime((1280.0, 800.0));
+    rt.update(|d, _| {
+        d.popover = Some(XCODE.into());
+    });
+    settle(&mut rt, 0.4);
+    assert!(rt.find("hide-site").is_none());
+    rt.update(|d, _| {
+        d.drill = Drill::Item {
+            device: MAC.into(),
+            key: "app:chrome".into(),
+        };
+        d.popover = Some(GITHUB.into());
+    });
+    settle(&mut rt, 0.4);
+    assert!(rt.find("hide-site").is_some());
+    press(&mut rt, "hide-site");
+    assert_eq!(rt.state.confirm_filter.as_deref(), Some("github.com"));
+    assert!(rt.find("confirm-filter").is_some());
+    press(&mut rt, "cancel-filter");
+    assert_eq!(rt.state.confirm_filter, None);
+    rt.pointer_move(4.0, 4.0);
+    settle(&mut rt, 0.4);
+    rt.update(|d, _| d.popover = Some("demo-mac/app:chrome/site:".into()));
+    settle(&mut rt, 0.4);
+    assert!(rt.find("popover").is_some());
+    assert!(rt.find("hide-site").is_none());
+    reload(&mut rt, |detail| {
+        let browser = detail
+            .devices
+            .iter_mut()
+            .find(|d| d.device.id == MAC)
+            .unwrap()
+            .items
+            .iter_mut()
+            .find(|i| i.key == "app:chrome")
+            .unwrap();
+        for n in 0..20 {
+            let mut tiny = browser.children[0].clone();
+            tiny.key = format!("site:tiny{n}.example");
+            tiny.name = format!("tiny{n}.example");
+            tiny.total_ms = 17_000;
+            browser.children.push(tiny);
+        }
+    });
+    rt.update(|d, _| d.popover = Some("demo-mac/app:chrome/other".into()));
+    settle(&mut rt, 0.4);
+    assert!(rt.find("popover").is_some());
+    assert!(rt.find("hide-site").is_none());
+}
+
+#[test]
+fn never_record_accepts_a_single_label_host_from_a_site_card() {
+    let mut rt = runtime((1280.0, 800.0));
+    reload(&mut rt, |detail| {
+        let browser = detail
+            .devices
+            .iter_mut()
+            .find(|d| d.device.id == MAC)
+            .unwrap()
+            .items
+            .iter_mut()
+            .find(|i| i.key == "app:chrome")
+            .unwrap();
+        let site = browser
+            .children
+            .iter_mut()
+            .find(|i| i.key == "site:github.com")
+            .unwrap();
+        site.key = "site:intranet".into();
+        site.name = "intranet".into();
+    });
+    rt.update(|d, _| {
+        d.drill = Drill::Item {
+            device: MAC.into(),
+            key: "app:chrome".into(),
+        };
+        d.popover = Some("demo-mac/app:chrome/site:intranet".into());
+    });
+    settle(&mut rt, 0.4);
+    press(&mut rt, "hide-site");
+    rt.update(|d, _| d.settings.filter_busy = true);
+    settle(&mut rt, 0.4);
+    press(&mut rt, "confirm-hide-site");
+    assert_eq!(rt.state.confirm_filter.as_deref(), Some("intranet"));
+    assert_eq!(
+        rt.state.shared.store.site_filters().unwrap(),
+        Vec::<String>::new()
+    );
+    rt.update(|d, _| d.settings.filter_busy = false);
+    settle(&mut rt, 0.4);
+    press(&mut rt, "confirm-hide-site");
+    assert_eq!(rt.state.shared.store.site_filters().unwrap(), ["intranet"]);
+    assert_eq!(rt.state.confirm_filter, None);
+}
+
+#[test]
+fn never_record_closes_confirmation_when_a_filter_change_is_running() {
+    let mut rt = runtime((1280.0, 800.0));
+    rt.update(|d, _| {
+        d.settings.filter_busy = true;
+        d.confirm_filter = Some("github.com".into());
+    });
+    settle(&mut rt, 0.4);
+    rt.update(|d, tx| crate::ui::settings::change_filter(d, "https://github.com".into(), true, tx));
+    settle(&mut rt, 0.4);
+    assert_eq!(rt.state.confirm_filter, None);
+    assert!(rt.find("confirm-filter").is_none());
 }

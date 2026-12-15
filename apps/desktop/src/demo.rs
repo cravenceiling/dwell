@@ -18,6 +18,7 @@ pub struct Demo {
     pub breaks: Mutex<dwell_core::BreakReminder>,
     pub sync: Mutex<Option<SyncConfig>>,
     pub goals: Mutex<Vec<Goal>>,
+    pub filters: Mutex<Vec<String>>,
     tz: TimeZone,
 }
 const ITEMS: &[(&str, &str, ItemKind, &str, &[&str])] = &[
@@ -142,6 +143,7 @@ impl Demo {
         Self {
             breaks: Mutex::default(),
             sync: Mutex::new(None),
+            filters: Mutex::new(Vec::new()),
             goals: Mutex::new(vec![
                 Goal {
                     target: GoalTarget::Total,

@@ -72,6 +72,17 @@ pub fn browser(s: &mut Dash) {
         key: "app:chrome".into(),
     };
 }
+pub fn site_popover(s: &mut Dash) {
+    browser(s);
+    let id = "demo-mac/app:chrome/site:github.com";
+    s.hovered = Some(id.into());
+    s.popover = Some(id.into());
+}
+pub fn confirm_filter(s: &mut Dash) {
+    site_popover(s);
+    s.confirm_filter = Some("github.com".into());
+}
+
 pub fn empty(s: &mut Dash) {
     s.selected = date(2026, 10, 12);
     s.load_now();

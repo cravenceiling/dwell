@@ -593,3 +593,60 @@ fn a_symlink_swapped_in_at_a_sidecar_keeps_its_target_mode() {
     );
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
 }
+
+#[test]
+fn scrubbing_erases_subdomain_bytes_from_database_and_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = Dwell::open(
+        dir.path().join("m.db").to_string_lossy().into_owned(),
+        "box".into(),
+        Platform::Linux,
+    )
+    .unwrap();
+    m.web_hint(
+        0,
+        "chrome".into(),
+        WebPage {
+            url: "mail.example.com".into(),
+        },
+    )
+    .unwrap();
+    m.record_interval(
+        0,
+        10_000,
+        Activity {
+            app_id: "com.android.chrome".into(),
+            app_name: "Chrome".into(),
+            web: None,
+        },
+    )
+    .unwrap();
+    drop(m);
+    let path = dir.path().join("m.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA secure_delete = OFF;
+         INSERT INTO web_hints VALUES (1, 'chrome', 1, 'mail.example.com');
+         DELETE FROM web_hints;
+         PRAGMA wal_checkpoint(TRUNCATE);",
+    )
+    .unwrap();
+    drop(conn);
+    assert!(contains(&on_disk(&dir), "mail.example.com"));
+    let m = Dwell::open(
+        path.to_string_lossy().into_owned(),
+        "box".into(),
+        Platform::Linux,
+    )
+    .unwrap();
+    m.add_site_filter("example.com".into()).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        let file = dir.path().join(format!("m.db{suffix}"));
+        assert!(
+            !contains(&std::fs::read(file).unwrap(), "mail.example.com"),
+            "{suffix}"
+        );
+    }
+    drop(m);
+    assert!(!contains(&on_disk(&dir), "mail.example.com"));
+}

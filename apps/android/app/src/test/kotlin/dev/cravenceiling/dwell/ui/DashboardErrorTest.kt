@@ -19,7 +19,7 @@ class DashboardErrorTest {
     @get:Rule val compose = createComposeRule()
 
     private var appInfoTaps = 0
-    private val actions = DashboardActions({}, {}, {}, {}, {}, {}, { appInfoTaps++ }, {})
+    private val actions = DashboardActions({}, {}, {}, {}, {}, {}, {}, { appInfoTaps++ }, {})
 
     /** Permissions granted, so no onboarding card brings its own App info button. */
     private fun show(oldDatabase: Boolean) = compose.setContent {

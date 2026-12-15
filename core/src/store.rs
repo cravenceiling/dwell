@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{DeviceInfo, DwellError, Millis, Platform};
+use crate::{DeviceInfo, DwellError, GoalTarget, Millis, Platform, filters::Filters, goals};
 
 /// One row of the `spans` table. Rust-only: the CLI and the sync wire format use it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +66,10 @@ const MIGRATIONS: &[&str] = &[r#"
 "#];
 
 pub mod meta {
+    pub const SITE_FILTERS: &str = "site_filters";
+    pub const FILTERS_PUSHED: &str = "filters_pushed";
+    pub const FILTERS_VACUUMED: &str = "filters_vacuumed";
+    pub const FILTERS_CHECKPOINT_PENDING: &str = "filters_checkpoint_pending";
     pub const DEVICE_ID: &str = "device_id";
     pub const OPEN_SPAN: &str = "open_span";
     pub const SYNC_SERVER: &str = "sync_server_url";
@@ -81,6 +85,7 @@ const SPAN_COLUMNS: &str = "device_id, id, start_ms, end_ms, app_id, app_name, d
 
 pub struct Store {
     conn: Connection,
+    pub maintenance_path: Option<std::path::PathBuf>,
     pub device_id: String,
 }
 
@@ -156,6 +161,8 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
+        conn.pragma_update(None, "journal_size_limit", 0)?;
         migrate(&mut conn, path)?;
 
         let existing: Option<String> = conn
@@ -181,7 +188,12 @@ impl Store {
                 )));
             }
         };
-        Ok(Store { conn, device_id })
+        let maintenance_path = (!path.is_empty() && path != ":memory:").then_some(real);
+        Ok(Store {
+            conn,
+            maintenance_path,
+            device_id,
+        })
     }
 
     /// Runs `read` in one read transaction, so all it reads comes from one
@@ -204,6 +216,27 @@ impl Store {
 
     pub fn set_meta(&self, key: &str, value: Option<&str>) -> Result<()> {
         put_meta(&self.conn, key, value)
+    }
+
+    pub fn site_filters(&self) -> Result<Filters> {
+        Filters::load(self)
+    }
+
+    pub fn put_site_filters(&mut self, filters: &Filters, domains: &[String]) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        put_meta(&tx, meta::SITE_FILTERS, Some(&filters.serialize()))?;
+        scrub(&tx, &self.device_id, domains)?;
+        if !domains.is_empty() {
+            put_meta(&tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1"))?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn finish_scrub(&self) {
+        finish_scrub(&self.conn);
     }
 
     pub fn put_device(&self, id: &str, name: &str, platform: Platform) -> Result<()> {
@@ -336,6 +369,7 @@ impl Store {
             (meta::SYNC_SERVER, config.map(|c| c.0)),
             (meta::SYNC_CODE, config.map(|c| c.1)),
             (meta::PUSHED_REV, None),
+            (meta::FILTERS_PUSHED, None),
             (meta::PULL_CURSOR, None),
         ] {
             put_meta(&tx, key, value)?;
@@ -389,22 +423,43 @@ impl Store {
     pub fn merge_remote(
         &mut self,
         generation: i64,
-        device_id: &str,
-        name: &str,
-        platform: Platform,
-        spans: &[Span],
+        batch: &crate::sync::Batch,
         cursor: i64,
     ) -> Result<bool> {
+        let device_id = &batch.device.id;
+        let filters = batch.filters.as_ref();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !same_generation(&tx, generation)? {
             return Ok(false);
         }
+        let value = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [meta::SITE_FILTERS],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut current = Filters::parse(value);
+        let adopted = filters
+            .is_some_and(|f| (f.set_at_ms, &f.set_by) > (current.set_at_ms, &current.set_by));
+        if let Some(filters) = filters.filter(|_| adopted) {
+            current = filters.clone();
+            put_meta(&tx, meta::SITE_FILTERS, Some(&current.serialize()))?;
+            scrub(&tx, &self.device_id, &current.domains)?;
+            if !current.domains.is_empty() {
+                put_meta(&tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1"))?;
+            }
+        }
         tx.execute(
             "INSERT INTO devices (id, name, platform) VALUES (?1, ?2, ?3)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, platform = excluded.platform",
-            params![device_id, name, platform_str(platform)],
+            params![
+                device_id,
+                batch.device.name,
+                platform_str(batch.device.platform)
+            ],
         )?;
         {
             let mut stmt = tx.prepare(&format!(
@@ -414,9 +469,16 @@ impl Store {
                     app_name = excluded.app_name, domain = excluded.domain, rev = excluded.rev
                  WHERE excluded.rev > spans.rev"
             ))?;
-            for s in spans {
+            for s in &batch.spans {
                 stmt.execute(params![
-                    device_id, s.id, s.start_ms, s.end_ms, s.app_id, s.app_name, s.domain, s.rev
+                    device_id,
+                    s.id,
+                    s.start_ms,
+                    s.end_ms,
+                    s.app_id,
+                    s.app_name,
+                    current.admit(s.domain.clone()),
+                    s.rev
                 ])?;
             }
         }
@@ -672,6 +734,125 @@ fn protect(file: &std::path::Path, create: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn finish_scrub_at(path: &std::path::Path) {
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    );
+    match connection {
+        Ok(conn) => finish_scrub(&conn),
+        Err(e) => eprintln!("Dwell: filter maintenance failed: {e}"),
+    }
+}
+
+fn finish_scrub(conn: &Connection) {
+    let maintenance = || -> Result<()> {
+        // A short wait rides out a heartbeat's write; a longer one would hold up recording.
+        conn.busy_timeout(std::time::Duration::from_millis(500))?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
+        conn.pragma_update(None, "journal_size_limit", 0)?;
+        let value = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [meta::SITE_FILTERS],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let vacuumed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1)",
+            [meta::FILTERS_VACUUMED],
+            |r| r.get(0),
+        )?;
+        if !vacuumed && !Filters::parse(value).domains.is_empty() {
+            // Old pruned hints can survive in free pages even with no live matches.
+            match conn.execute_batch("VACUUM") {
+                Ok(()) => {
+                    put_meta(conn, meta::FILTERS_CHECKPOINT_PENDING, Some("1"))?;
+                    put_meta(conn, meta::FILTERS_VACUUMED, Some("1"))?;
+                }
+                Err(e) => eprintln!("Dwell: filter VACUUM failed: {e}"),
+            }
+        }
+        let pending: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?1)",
+            [meta::FILTERS_CHECKPOINT_PENDING],
+            |r| r.get(0),
+        )?;
+        if pending {
+            let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+            if busy != 0 {
+                eprintln!(
+                    "Dwell: WAL checkpoint busy; leaving it to SQLite's automatic checkpoint"
+                );
+            } else {
+                put_meta(conn, meta::FILTERS_CHECKPOINT_PENDING, None)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(e) = maintenance() {
+        eprintln!("Dwell: filter maintenance failed: {e}");
+    }
+}
+
+fn scrub(tx: &rusqlite::Transaction, device_id: &str, domains: &[String]) -> Result<()> {
+    if domains.is_empty() {
+        return Ok(());
+    }
+    let filters = Filters {
+        domains: domains.to_vec(),
+        ..Filters::default()
+    };
+    let matching: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT domain FROM spans WHERE domain IS NOT NULL UNION SELECT domain FROM web_hints",
+        )?;
+        stmt.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|domain| filters.hides(domain))
+            .collect()
+    };
+    for domain in matching {
+        let own: Vec<(Span, Option<String>)> = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT {SPAN_COLUMNS}, interval_id FROM spans WHERE device_id = ?2 AND domain = ?1"
+            ))?;
+            stmt.query_map(params![domain, device_id], |r| {
+                Ok((span_from_row(r)?, r.get(8)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        for (mut span, interval_id) in own {
+            span.domain = None;
+            upsert_own(tx, device_id, span, interval_id.as_deref())?;
+        }
+        tx.execute(
+            "UPDATE spans SET domain = NULL WHERE device_id != ?2 AND domain = ?1",
+            params![domain, device_id],
+        )?;
+        tx.execute(
+            "UPDATE web_hints SET domain = '' WHERE domain = ?1",
+            [domain],
+        )?;
+    }
+    let value = tx
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [goals::META_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut goals = goals::parse(value);
+    goals.retain(|g| !matches!(&g.target, GoalTarget::Site { domain } if filters.hides(domain)));
+    let value =
+        (!goals.is_empty()).then(|| serde_json::to_string(&goals).expect("goals serialize"));
+    put_meta(tx, goals::META_KEY, value.as_deref())?;
+    Ok(())
+}
+
 fn put_meta(conn: &Connection, key: &str, value: Option<&str>) -> Result<()> {
     match value {
         Some(v) => conn.execute(
@@ -775,4 +956,126 @@ fn migrate(conn: &mut Connection, path: &str) -> Result<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_vacuum_does_not_fail_the_filter_change_and_sync_retries_it() {
+        let store = Store::open(":memory:", true).unwrap();
+        // VACUUM needs an internal ATTACH; the limit makes that operation fail.
+        // The connection owns this handle and remains alive for the call.
+        let previous = unsafe {
+            rusqlite::ffi::sqlite3_limit(
+                store.conn.handle(),
+                rusqlite::ffi::SQLITE_LIMIT_ATTACHED,
+                0,
+            )
+        };
+        assert!(store.conn.execute_batch("VACUUM").is_err());
+        let dwell = crate::Dwell::from_store(store).unwrap();
+        assert_eq!(
+            dwell.add_site_filter("example.com".into()).unwrap(),
+            "example.com"
+        );
+        assert_eq!(dwell.site_filters().unwrap(), ["example.com"]);
+        {
+            let store = dwell.inner.store();
+            assert_eq!(store.meta(meta::FILTERS_VACUUMED).unwrap(), None);
+            // The guard keeps the connection and its handle alive.
+            unsafe {
+                rusqlite::ffi::sqlite3_limit(
+                    store.conn.handle(),
+                    rusqlite::ffi::SQLITE_LIMIT_ATTACHED,
+                    previous,
+                );
+            }
+        }
+        assert!(matches!(
+            dwell.sync_now(),
+            Err(DwellError::SyncNotConfigured)
+        ));
+        assert_eq!(
+            dwell
+                .inner
+                .store()
+                .meta(meta::FILTERS_VACUUMED)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn vacuum_succeeds_next_to_a_reader_and_sync_retries_the_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.db");
+        let store = Store::open(path.to_str().unwrap(), true).unwrap();
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "journal_size_limit", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        store
+            .add_hint(0, "chrome", true, "mail.example.com")
+            .unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM web_hints;")
+            .unwrap();
+        let dwell = crate::Dwell::from_store(store).unwrap();
+        dwell.add_site_filter("example.com".into()).unwrap();
+        {
+            let store = dwell.inner.store();
+            assert_eq!(
+                store.meta(meta::FILTERS_VACUUMED).unwrap().as_deref(),
+                Some("1")
+            );
+            assert_eq!(
+                store
+                    .meta(meta::FILTERS_CHECKPOINT_PENDING)
+                    .unwrap()
+                    .as_deref(),
+                Some("1")
+            );
+            assert_eq!(
+                store
+                    .latest_hint("chrome", false, 0, 0)
+                    .unwrap()
+                    .unwrap()
+                    .domain,
+                ""
+            );
+        }
+        let wal = path.with_extension("db-wal");
+        assert!(
+            std::fs::read(&wal)
+                .unwrap()
+                .windows(b"mail.example.com".len())
+                .any(|w| w == b"mail.example.com")
+        );
+        reader.execute_batch("ROLLBACK").unwrap();
+        assert!(matches!(
+            dwell.sync_now(),
+            Err(DwellError::SyncNotConfigured)
+        ));
+        assert_eq!(
+            dwell
+                .inner
+                .store()
+                .meta(meta::FILTERS_CHECKPOINT_PENDING)
+                .unwrap(),
+            None
+        );
+        assert!(
+            !std::fs::read(wal)
+                .unwrap()
+                .windows(b"mail.example.com".len())
+                .any(|w| w == b"mail.example.com")
+        );
+    }
 }

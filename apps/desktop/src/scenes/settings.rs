@@ -19,6 +19,7 @@ fn open(s: &mut Dash) {
     s.settings.safari = None;
     s.settings.config = Some(None);
     s.settings.breaks = Some(Default::default());
+    s.settings.filters = Some(Vec::new());
     s.settings.server = TextEdit::new("https://sync.example.com");
 }
 
@@ -30,6 +31,21 @@ pub fn off_invalid(s: &mut Dash) {
     open(s);
     s.settings.server = TextEdit::new("ftp://x");
 }
+/// Hidden Sites is the last section; without General above it, the whole list shows unscrolled.
+fn hidden(s: &mut Dash) {
+    off(s);
+    s.settings.breaks = None;
+}
+pub fn hidden_sites(s: &mut Dash) {
+    hidden(s);
+    s.settings.filters = Some(vec!["example.com".into()]);
+}
+pub fn hidden_invalid(s: &mut Dash) {
+    hidden(s);
+    s.settings.filter_input = TextEdit::new("cats");
+    s.settings.filter_error = Some("Enter a website domain, such as example.com.".into());
+}
+
 pub fn joining(s: &mut Dash) {
     open(s);
     s.settings.join = Some(TextEdit::new("7KQ2-M3XP-R2D9-WF4H"));

@@ -49,6 +49,7 @@ pub struct Dash {
     /// header a pop came back from.
     pub focus_after_drill: Option<String>,
     pub overlay: Overlay,
+    pub confirm_filter: Option<String>,
     /// The settings overlay's state, kept across opens.
     pub settings: Prefs,
     /// The saved daily goals, updated at once when the editor changes one.
@@ -139,6 +140,7 @@ impl Dash {
             } else {
                 Overlay::None
             },
+            confirm_filter: None,
             settings: Prefs::new(),
             goals: Vec::new(),
             goals_editor: Editor::default(),
@@ -506,6 +508,9 @@ impl Dash {
     /// Escape: closes an overlay or the popover, else pops one drill level. False at `Day`, so
     /// the key goes on.
     pub fn back(&mut self, tx: &mut Tx) -> bool {
+        if self.confirm_filter.take().is_some() {
+            return true;
+        }
         if self.overlay != Overlay::None {
             self.overlay = Overlay::None;
             return true;

@@ -23,6 +23,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.cravenceiling.dwell.ui.DashboardActions
 import dev.cravenceiling.dwell.ui.DashboardScreen
+import dev.cravenceiling.dwell.ui.HiddenSitesActions
+import dev.cravenceiling.dwell.ui.HiddenSitesScreen
 import dev.cravenceiling.dwell.ui.DwellTheme
 import dev.cravenceiling.dwell.ui.SyncActions
 import dev.cravenceiling.dwell.ui.SyncScreen
@@ -36,7 +38,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             DwellTheme {
                 var showSync by rememberSaveable { mutableStateOf(false) }
-                if (showSync) {
+                var showHiddenSites by rememberSaveable { mutableStateOf(false) }
+                if (showHiddenSites) {
+                    BackHandler { showHiddenSites = false }
+                    if (demo) {
+                        HiddenSitesScreen(HiddenSitesState(), HiddenSitesActions({ showHiddenSites = false }, { _, _ -> }, {}))
+                    } else {
+                        val model: HiddenSitesViewModel = viewModel()
+                        val state by model.state.collectAsStateWithLifecycle()
+                        LifecycleResumeEffect(Unit) {
+                            model.refresh()
+                            onPauseOrDispose {}
+                        }
+                        HiddenSitesScreen(state, HiddenSitesActions({ showHiddenSites = false }, model::add, model::remove))
+                    }
+                } else if (showSync) {
                     BackHandler { showSync = false }
                     if (demo) DemoSync(back = { showSync = false }) else RealSync(back = { showSync = false })
                 } else {
@@ -53,6 +69,7 @@ class MainActivity : ComponentActivity() {
                             selectRange = model::selectRange,
                             selectDevice = model::selectDevice,
                             openSync = { showSync = true },
+                            openHiddenSites = { showHiddenSites = true },
                             grantUsageAccess = { openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
                             enableWebTracking = { openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                             openAppInfo = { openSettings() },

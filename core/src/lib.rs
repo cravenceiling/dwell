@@ -8,6 +8,8 @@ mod breaks;
 pub use breaks::BreakReminder;
 mod day;
 pub use day::{DayDetail, DayItem, DayQuery, DeviceDay, ItemKind, Session};
+mod filters;
+pub use filters::Filters;
 mod goals;
 pub use goals::{Goal, GoalTarget, MAX_GOALS, MIN_GOAL_LIMIT_MS};
 mod listener;
@@ -186,6 +188,20 @@ impl Inner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn finish_scrub(&self) {
+        let path = {
+            let store = self.store();
+            match &store.maintenance_path {
+                Some(path) => path.clone(),
+                None => {
+                    store.finish_scrub();
+                    return;
+                }
+            }
+        };
+        store::finish_scrub_at(&path);
+    }
+
     pub(crate) fn device_name(&self) -> String {
         own_device(&self.store()).name
     }
@@ -262,19 +278,32 @@ impl Dwell {
                     name: device.name,
                     platform: device.platform,
                 };
+                let filters = store.site_filters()?;
+                let filters = (filters.set_at_ms > 0).then_some(filters);
+                let filters_at = filters.as_ref().map_or(0, |f| f.set_at_ms);
                 let spans = sync::fit_batch(
                     &device,
+                    filters.as_ref(),
                     store.own_spans_after_rev(
                         store.meta_i64(store::meta::PUSHED_REV)?,
                         sync::PUSH_BATCH_SPANS,
                     )?,
                 );
-                let Some(max_rev) = spans.last().map(|s| s.rev) else {
+                if spans.is_empty() && filters_at <= store.meta_i64(store::meta::FILTERS_PUSHED)? {
                     return Ok(None);
-                };
-                Ok(Some((sync::Batch { device, spans }, max_rev)))
+                }
+                let max_rev = spans.last().map_or(0, |s| s.rev);
+                Ok(Some((
+                    sync::Batch {
+                        device,
+                        spans,
+                        filters,
+                    },
+                    max_rev,
+                    filters_at,
+                )))
             })?;
-            let Some((batch, max_rev)) = next else {
+            let Some((batch, max_rev, filters_at)) = next else {
                 return Ok(pushed);
             };
             client.push(&batch)?;
@@ -286,6 +315,11 @@ impl Dwell {
             )? {
                 return Ok(pushed);
             }
+            self.inner.store().advance_sync_position(
+                generation,
+                store::meta::FILTERS_PUSHED,
+                filters_at,
+            )?;
         }
     }
 
@@ -331,17 +365,14 @@ impl Dwell {
                         store::meta::PULL_CURSOR,
                         item.cursor,
                     )?,
-                    Some(batch) => store.merge_remote(
-                        generation,
-                        &batch.device.id,
-                        &batch.device.name,
-                        batch.device.platform,
-                        &batch.spans,
-                        item.cursor,
-                    )?,
+                    Some(batch) => store.merge_remote(generation, batch, item.cursor)?,
                 };
+                drop(store);
                 if !written {
                     return Ok((pulled, skipped));
+                }
+                if batch.as_ref().is_some_and(|b| b.filters.is_some()) {
+                    self.inner.finish_scrub();
                 }
                 pulled += batch.map_or(0, |b| b.spans.len() as u64);
             }
@@ -365,7 +396,10 @@ impl Dwell {
         let store = store::Store::open(&db_path, true)?;
         let device_name = web::clip(device_name, web::MAX_DEVICE_NAME_BYTES);
         store.put_device(&store.device_id, &device_name, platform)?;
-        Self::from_store(store)
+        let dwell = Self::from_store(store)?;
+        // Devices without sync never reach the retry at the end of `sync_now`.
+        dwell.inner.finish_scrub();
+        Ok(dwell)
     }
 
     pub fn device(&self) -> DeviceInfo {
@@ -470,6 +504,45 @@ impl Dwell {
         self.inner.store().set_meta(breaks::META_KEY, Some(&value))
     }
 
+    pub fn site_filters(&self) -> Result<Vec<String>, DwellError> {
+        Ok(self.inner.store().site_filters()?.domains)
+    }
+
+    pub fn add_site_filter(&self, site: String) -> Result<String, DwellError> {
+        let domain = filters::Filters::normalize(&site)?;
+        let mut store = self.inner.store();
+        let mut filters = store.site_filters()?;
+        if filters.domains.contains(&domain) {
+            return Ok(domain);
+        }
+        if filters.domains.len() >= 200 {
+            return Err(DwellError::InvalidArgument(
+                "At most 200 hidden sites.".into(),
+            ));
+        }
+        filters.domains.push(domain.clone());
+        filters.domains.sort();
+        filters.set_at_ms = now_ms().max(filters.set_at_ms + 1);
+        filters.set_by = store.device_id.clone();
+        store.put_site_filters(&filters, std::slice::from_ref(&domain))?;
+        drop(store);
+        self.inner.finish_scrub();
+        Ok(domain)
+    }
+
+    pub fn remove_site_filter(&self, domain: String) -> Result<(), DwellError> {
+        let mut store = self.inner.store();
+        let mut filters = store.site_filters()?;
+        let before = filters.domains.len();
+        filters.domains.retain(|d| d != &domain);
+        if filters.domains.len() == before {
+            return Ok(());
+        }
+        filters.set_at_ms = now_ms().max(filters.set_at_ms + 1);
+        filters.set_by = store.device_id.clone();
+        store.put_site_filters(&filters, &[])
+    }
+
     /// A fresh random sync code for a new account.
     pub fn new_sync_code(&self) -> String {
         sync::new_code()
@@ -503,19 +576,20 @@ impl Dwell {
     /// A call made while another is running waits for it, then runs.
     pub fn sync_now(&self) -> Result<SyncReport, DwellError> {
         let _running = self.syncing.lock().unwrap_or_else(|p| p.into_inner());
-        let (client, generation) = self.sync_client()?;
-        // A push that keeps failing must not also stop this device from
-        // receiving everyone else's data.
-        let pushed = self.push(&client, generation);
-        let pulled = self.pull(&client, generation);
-        let pushed_spans = pushed?;
-        let (pulled_spans, skipped_batches) = pulled?;
-        Ok(SyncReport {
-            pushed_spans,
-            pulled_spans,
-            skipped_batches,
-            finished_at_ms: now_ms(),
-        })
+        let result = (|| {
+            let (client, generation) = self.sync_client()?;
+            // Learn filters before uploading activity recorded while offline.
+            let (pulled_spans, skipped_batches) = self.pull(&client, generation)?;
+            let pushed_spans = self.push(&client, generation)?;
+            Ok(SyncReport {
+                pushed_spans,
+                pulled_spans,
+                skipped_batches,
+                finished_at_ms: now_ms(),
+            })
+        })();
+        self.inner.finish_scrub();
+        result
     }
 
     /// Serves `POST /v1/web` and `/v1/health` on 127.0.0.1:`port` for the browser extension, on a
@@ -537,6 +611,77 @@ impl Dwell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offline_device_pulls_filters_before_its_first_upload() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let served = std::thread::spawn(move || {
+            let mut batches = Vec::new();
+            let mut uploaded = Vec::new();
+            for mut request in server.incoming_requests().take(4) {
+                let response = if *request.method() == tiny_http::Method::Post {
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    let envelope: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    uploaded.push(envelope.clone());
+                    let mut item = envelope;
+                    item["cursor"] = uploaded.len().into();
+                    batches.push(item);
+                    serde_json::json!({ "cursor": uploaded.len() })
+                } else {
+                    serde_json::json!({ "batches": batches, "more": false, "head": batches.len() })
+                };
+                request
+                    .respond(tiny_http::Response::from_string(response.to_string()))
+                    .unwrap();
+            }
+            uploaded
+        });
+        let a = Dwell::open(":memory:".into(), "A".into(), Platform::Linux).unwrap();
+        let b = Dwell::open(":memory:".into(), "B".into(), Platform::Linux).unwrap();
+        let code = a.new_sync_code();
+        for device in [&a, &b] {
+            device
+                .set_sync_config(Some(SyncConfig {
+                    server_url: url.clone(),
+                    sync_code: code.clone(),
+                }))
+                .unwrap();
+        }
+        b.record_interval(
+            0,
+            10_000,
+            Activity {
+                app_id: "chrome".into(),
+                app_name: "Chrome".into(),
+                web: Some(WebPage {
+                    url: "https://mail.example.com/".into(),
+                }),
+            },
+        )
+        .unwrap();
+        a.add_site_filter("example.com".into()).unwrap();
+        a.sync_now().unwrap();
+        assert_eq!(b.sync_now().unwrap().pushed_spans, 1);
+        let keys = sync::Keys::derive(&code).unwrap();
+        let batches = served.join().unwrap();
+        let mut own = 0;
+        for envelope in batches {
+            let envelope: sync::Envelope = serde_json::from_value(envelope).unwrap();
+            if envelope.device_id == b.device().id {
+                own += 1;
+                let batch = keys.open(&envelope).unwrap();
+                assert!(
+                    !serde_json::to_string(&batch)
+                        .unwrap()
+                        .contains("mail.example.com")
+                );
+                assert_eq!(batch.spans[0].domain, None);
+            }
+        }
+        assert_eq!(own, 1);
+    }
 
     /// A sync that read its config, then paused while the user switched
     /// accounts and kept working. Its server is unreachable, so any upload

@@ -8,6 +8,8 @@ Load this folder unpacked: in Chrome, open `chrome://extensions`, turn on Develo
 
 It talks only to `127.0.0.1:7853`, and it never reports private windows. It sends only the origin of the tab in front, such as `https://www.youtube.com`, never the rest of the address or the page title.
 
+Hidden-site filtering happens in the Dwell app. Add domains in Settings > Hidden Sites. The extension keeps sending origins to the local app, which records hidden sites as browser time without a site name. The list syncs encrypted across devices.
+
 The app listens on `127.0.0.1:7853` for these reports. It refuses web pages, but any program on the computer, and any other extension, can send it reports too, and the app can't tell them apart. If Dwell isn't running, another user on the same computer could listen on that port first and receive the sites the extension reports.
 
 Run the tests with `node --test extension/test/*.test.mjs` from the repository root.

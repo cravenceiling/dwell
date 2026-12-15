@@ -13,7 +13,7 @@ use crate::{day, palette, stats, week};
 use rune::{
     Chord, Color, Cx, El, Icon, Shadow, TextStyle, Transition, col, el, icon, oklch, row, text,
 };
-use rune_kit::{Menu, MenuItem, Placement};
+use rune_kit::{Button, ButtonVariant, Menu, MenuItem, Placement};
 use std::f32::consts::PI;
 
 /// Page colours for direction B's tiles: a faintly violet near-black or near-white.
@@ -186,6 +186,22 @@ pub fn view(s: &Dash, cx: &mut Cx<Dash>) -> El {
         }
         Overlay::Goals => goals::view(s, &page, k, &mut overlays),
         Overlay::None | Overlay::Menu => {}
+    }
+    if let Some(domain) = &s.confirm_filter {
+        let domain = domain.clone();
+        overlays.push(el().key("filter-scrim").w_full().h_full().absolute(0.0, 0.0).center()
+            .fill(Color::BLACK.alpha(0.45)).modal(false, |d: &mut Dash| d.confirm_filter = None)
+            .child(col().key("confirm-filter").role("dialog").label("Never record this site")
+                .w(420.0).padding(24.0).gap(16.0).radius(14.0).fill(k.c.layer_01)
+                .child(text(format!("Never record {domain}?" )).font(crate::ui::font::TITLE).color(k.c.text_base).wrap().w_full())
+                .child(text("Dwell removes this site's name and its subdomains from history on all your devices, and deletes goals for them. Time still counts for the browser. This can't be undone.")
+                    .font(crate::ui::font::BODY).color(page.sub).wrap().w_full())
+                .child(row().w_full().gap(8.0).child(el().grow(1.0))
+                    .child(Button::new("Cancel").on_press(|d: &mut Dash| d.confirm_filter = None).build(k).key("cancel-filter"))
+                    .child(Button::new("Never Record").variant(ButtonVariant::Danger)
+                        .disabled(s.settings.filter_busy)
+                        .on_press_tx(move |d: &mut Dash, tx| settings::change_filter(d, format!("https://{domain}"), true, tx)).build(k)
+                        .fill(k.c.danger.bg).border(1.0, k.c.danger.border).key("confirm-hide-site")))));
     }
     rune_kit::root(base, overlays)
 }

@@ -188,8 +188,13 @@ impl Keys {
 /// The longest prefix of `spans` that fits `PUSH_BATCH_BYTES` beside `device`,
 /// and never empty when `spans` is not: stored fields and the device name are
 /// clipped, so one span always fits.
-pub fn fit_batch(device: &WireDevice, mut spans: Vec<Span>) -> Vec<Span> {
+pub fn fit_batch(
+    device: &WireDevice,
+    filters: Option<&WireFilters>,
+    mut spans: Vec<Span>,
+) -> Vec<Span> {
     let mut bytes = serde_json::to_vec(device).map_or(0, |json| json.len());
+    bytes += serde_json::to_vec(&filters).map_or(0, |json| json.len()) + 40;
     let fits = spans
         .iter()
         .position(|span| {
@@ -216,11 +221,15 @@ fn lenient_platform<'de, D: serde::Deserializer<'de>>(
     String::deserialize(d).map(|name| crate::store::parse_platform(&name))
 }
 
+pub type WireFilters = crate::filters::Filters;
+
 /// Plaintext of one encrypted batch.
 #[derive(Serialize, Deserialize)]
 pub struct Batch {
     pub device: WireDevice,
     pub spans: Vec<Span>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<WireFilters>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -452,6 +461,7 @@ mod tests {
                 platform: Platform::Linux,
             },
             spans: vec![],
+            filters: None,
         };
         let sealed = a.seal("d1", &batch);
         assert_eq!(a.open(&sealed).unwrap().device.id, "d1");
@@ -490,6 +500,7 @@ mod tests {
                 platform: Platform::Linux,
             },
             spans: vec![],
+            filters: None,
         }
     }
 
@@ -625,6 +636,50 @@ mod tests {
         assert_eq!((again.pulled_spans, again.skipped_batches), (0, 0));
         let ids: Vec<_> = b.devices().unwrap().into_iter().map(|d| d.name).collect();
         assert_eq!(ids, vec!["b.db", "a.db"]);
+    }
+
+    #[test]
+    fn old_batches_are_filtered_without_changing_the_owners_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = start_server(&dir);
+        let code = encode_code(&[10u8; 32]);
+        let keys = Keys::derive(&code).unwrap();
+        let m = device(&dir, "m.db", &server, &code);
+        m.add_site_filter("example.com".into()).unwrap();
+        let batch = serde_json::json!({
+            "device": { "id": "old", "name": "Old build", "platform": "linux" },
+            "spans": [{ "device_id": "old", "id": "s1", "start_ms": 0, "end_ms": 60_000,
+                "app_id": "google-chrome", "app_name": "Chrome", "domain": "mail.example.com", "rev": 17 }],
+        });
+        post(&server, &keys, &keys.seal("old", &batch));
+        assert_eq!(m.sync_now().unwrap().skipped_batches, 0);
+        let spans = m.recent_spans(10).unwrap();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].domain, None);
+        assert_eq!(spans[0].rev, 17);
+    }
+
+    #[test]
+    fn filter_ties_use_the_setting_device_and_older_lists_do_not_win() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = start_server(&dir);
+        let code = encode_code(&[11u8; 32]);
+        let keys = Keys::derive(&code).unwrap();
+        let m = device(&dir, "m.db", &server, &code);
+        for (device, at, by, domain) in [
+            ("first", 2_000_000_000_000i64, "a", "first.example"),
+            ("winner", 2_000_000_000_000, "z", "winner.example"),
+            ("loser", 2_000_000_000_000, "b", "loser.example"),
+            ("older", 1_999_999_999_999, "z", "older.example"),
+        ] {
+            let batch = serde_json::json!({
+                "device": { "id": device, "name": "box", "platform": "linux" }, "spans": [],
+                "filters": { "domains": [domain], "set_at_ms": at, "set_by": by },
+            });
+            post(&server, &keys, &keys.seal(device, &batch));
+        }
+        m.sync_now().unwrap();
+        assert_eq!(m.site_filters().unwrap(), ["winner.example"]);
     }
 
     #[test]
@@ -764,6 +819,37 @@ mod tests {
                 String::from_utf8(plaintext).unwrap()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_scrubbed_site_name_never_reaches_a_pushed_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = start_server(&dir);
+        let code = encode_code(&[9u8; 32]);
+        let a = device(&dir, "a.db", &server, &code);
+        a.record_interval(
+            0,
+            60_000,
+            crate::Activity {
+                app_id: "com.google.Chrome".into(),
+                app_name: "Chrome".into(),
+                web: Some(crate::WebPage {
+                    url: "https://mail.example.com/private".into(),
+                }),
+            },
+        )
+        .unwrap();
+        a.add_site_filter("example.com".into()).unwrap();
+        assert_eq!(a.sync_now().unwrap().pushed_spans, 1);
+        let plaintexts = pushed_plaintexts(&server, &code);
+        assert_eq!(plaintexts.len(), 1);
+        assert!(!plaintexts[0].contains("mail.example.com"));
+        let batch: serde_json::Value = serde_json::from_str(&plaintexts[0]).unwrap();
+        assert_eq!(batch["spans"][0]["domain"], serde_json::Value::Null);
+        assert_eq!(
+            batch["filters"]["domains"],
+            serde_json::json!(["example.com"])
+        );
     }
 
     #[test]
