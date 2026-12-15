@@ -699,7 +699,7 @@ fn spans_with_huge_urls_and_app_names_still_sync() {
 }
 
 #[test]
-fn a_successful_pull_and_failed_push_returns_the_push_error() {
+fn a_successful_pull_and_failed_push_reports_the_push_error() {
     let dir = tempfile::tempdir().unwrap();
     let (server, proxy) = start_proxy(start_server(&dir));
     let a = open(&dir, "a.db", "A", Platform::Macos);
@@ -712,11 +712,12 @@ fn a_successful_pull_and_failed_push_returns_the_push_error() {
     assert_eq!(counts(b.sync_now().unwrap()), (1, 0));
 
     proxy.fail_push.store(true, Ordering::SeqCst);
-    let err = a.sync_now();
-    assert!(
-        matches!(err, Err(DwellError::Server { status: 503, .. })),
-        "{err:?}"
+    let report = a.sync_now().unwrap();
+    assert_eq!(
+        report.relay_error.as_deref(),
+        Some("server rejected request: 503 ")
     );
+    assert_eq!((report.pulled_spans, report.pushed_spans), (1, 0));
     assert_eq!(
         devices_of(&a, day()),
         vec![("B".to_owned(), 20_000), ("A".to_owned(), 10_000)]
@@ -907,7 +908,7 @@ fn filter_only_batches_sync_and_latest_list_wins() {
 }
 
 #[test]
-fn a_failed_pull_skips_the_push_and_returns_the_pull_error() {
+fn a_failed_pull_skips_the_push_and_reports_the_pull_error() {
     let dir = tempfile::tempdir().unwrap();
     let (server, proxy) = start_proxy(start_server(&dir));
     let a = open(&dir, "a.db", "A", Platform::Linux);
@@ -916,18 +917,18 @@ fn a_failed_pull_skips_the_push_and_returns_the_pull_error() {
     a.record_interval(0, 10_000, chrome("google-chrome", None))
         .unwrap();
     proxy.fail_pull.store(true, Ordering::SeqCst);
-    assert!(matches!(
-        a.sync_now(),
-        Err(DwellError::Server { status: 502, .. })
-    ));
+    assert_eq!(
+        a.sync_now().unwrap().relay_error.as_deref(),
+        Some("server rejected request: 502 ")
+    );
     proxy.fail_pull.store(false, Ordering::SeqCst);
     assert_eq!(counts(b.sync_now().unwrap()), (0, 0));
     a.record_interval(20_000, 30_000, chrome("google-chrome", None))
         .unwrap();
     proxy.fail_pull.store(true, Ordering::SeqCst);
     proxy.fail_push.store(true, Ordering::SeqCst);
-    assert!(matches!(
-        a.sync_now(),
-        Err(DwellError::Server { status: 502, .. })
-    ));
+    assert_eq!(
+        a.sync_now().unwrap().relay_error.as_deref(),
+        Some("server rejected request: 502 ")
+    );
 }

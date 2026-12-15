@@ -47,6 +47,7 @@ pub(super) struct MdnsDiscovery {
     key: [u8; 32],
     own: Mutex<Option<String>>,
     found: Mutex<BTreeMap<String, Found>>,
+    interfaces: Mutex<BTreeMap<String, bool>>,
 }
 
 impl MdnsDiscovery {
@@ -55,31 +56,53 @@ impl MdnsDiscovery {
         let daemon = ServiceDaemon::new().map_err(network)?;
         let setup = || {
             daemon.disable_interface(IfKind::All).map_err(network)?;
-            for interface in if_addrs::get_if_addrs().map_err(network)? {
-                if interface.is_loopback() || interface.is_p2p() || !lan_interface(&interface.name)
-                {
-                    continue;
-                }
-                daemon
-                    .enable_interface(IfKind::Name(interface.name))
-                    .map_err(network)?;
-            }
             daemon.set_ip_check_interval(5).map_err(network)?;
             daemon.browse(SERVICE).map_err(network)
         };
         match setup() {
-            Ok(events) => Ok(Self {
-                daemon,
-                events,
-                key,
-                own: Mutex::new(None),
-                found: Mutex::new(BTreeMap::new()),
-            }),
+            Ok(events) => {
+                let discovery = Self {
+                    daemon,
+                    events,
+                    key,
+                    own: Mutex::new(None),
+                    found: Mutex::new(BTreeMap::new()),
+                    interfaces: Mutex::new(BTreeMap::new()),
+                };
+                discovery.refresh_interfaces(&if_addrs::get_if_addrs().map_err(network)?)?;
+                Ok(discovery)
+            }
             Err(error) => {
                 let _ = daemon.shutdown();
                 Err(error)
             }
         }
+    }
+
+    fn refresh_interfaces(&self, interfaces: &[if_addrs::Interface]) -> Result<(), DwellError> {
+        let mut current = BTreeMap::new();
+        for interface in interfaces {
+            let enabled =
+                !interface.is_loopback() && !interface.is_p2p() && lan_interface(&interface.name);
+            *current.entry(interface.name.clone()).or_insert(false) |= enabled;
+        }
+        let mut selected = self.interfaces.lock().unwrap_or_else(|p| p.into_inner());
+        for (name, enabled) in current {
+            if selected.get(&name) == Some(&enabled) {
+                continue;
+            }
+            if enabled {
+                self.daemon
+                    .enable_interface(IfKind::Name(name.clone()))
+                    .map_err(network)?;
+            } else {
+                self.daemon
+                    .disable_interface(IfKind::Name(name.clone()))
+                    .map_err(network)?;
+            }
+            selected.insert(name, enabled);
+        }
+        Ok(())
     }
 }
 
@@ -93,6 +116,11 @@ pub(super) fn lan_interface(name: &str) -> bool {
         "awdl",
         "llw",
         "rmnet",
+        "ccmni",
+        "v4-rmnet",
+        "zt",
+        "p2p-",
+        "br-",
         "veth",
         "docker",
         "virbr",
@@ -123,6 +151,7 @@ impl Discovery for MdnsDiscovery {
     }
 
     fn browse(&self) -> Result<Vec<Found>, DwellError> {
+        self.refresh_interfaces(&if_addrs::get_if_addrs().map_err(network)?)?;
         let own = self.own.lock().unwrap_or_else(|p| p.into_inner());
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
         for event in self.events.try_iter() {
@@ -180,6 +209,39 @@ impl Drop for MdnsDiscovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browse_refreshes_interfaces_and_selects_new_lan_names() {
+        let discovery = MdnsDiscovery::new(&crate::sync::encode_code(&[18; 32])).unwrap();
+        discovery.interfaces.lock().unwrap().clear();
+        discovery.browse().unwrap();
+        let actual = if_addrs::get_if_addrs().unwrap();
+        let selected = discovery.interfaces.lock().unwrap().clone();
+        assert!(!selected.is_empty());
+        for interface in &actual {
+            assert!(selected.contains_key(&interface.name));
+        }
+        let mut wifi =
+            super::super::tests::interface("wlan-hotplug", "192.168.1.2", "255.255.255.0");
+        let tunnel = super::super::tests::interface("utun-new", "10.2.1.2", "255.255.255.0");
+        discovery
+            .refresh_interfaces(&[wifi.clone(), tunnel])
+            .unwrap();
+        assert_eq!(
+            discovery.interfaces.lock().unwrap().get("wlan-hotplug"),
+            Some(&true)
+        );
+        assert_eq!(
+            discovery.interfaces.lock().unwrap().get("utun-new"),
+            Some(&false)
+        );
+        wifi.is_p2p = true;
+        discovery.refresh_interfaces(&[wifi]).unwrap();
+        assert_eq!(
+            discovery.interfaces.lock().unwrap().get("wlan-hotplug"),
+            Some(&false)
+        );
+    }
+
     #[test]
     fn fixed_tag_is_account_specific() {
         let key = Keys::peer_key(&crate::sync::encode_code(&[7; 32]), b"p2p-discovery").unwrap();

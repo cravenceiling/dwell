@@ -260,6 +260,7 @@ mod tests {
                 skipped_batches: 0,
                 peers: 0,
                 peer_errors: vec![],
+                relay_error: None,
                 finished_at_ms: 0,
             })
         }

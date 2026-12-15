@@ -65,34 +65,29 @@ impl Wire {
         };
         let builder = snow::Builder::new(PATTERN.parse().expect("valid Noise pattern"))
             .psk(0, psk)
-            .map_err(|_| DwellError::PeerRefused)?;
+            .map_err(network)?;
         let mut noise = match role {
             Role::Initiator => builder.build_initiator(),
             Role::Responder => builder.build_responder(),
         }
-        .map_err(|_| DwellError::PeerRefused)?;
+        .map_err(network)?;
         let mut buf = [0; 1024];
         let mut payload = [0; 1024];
         let mut send = |noise: &mut snow::HandshakeState, io: &mut TimedStream| -> Result<()> {
-            let size = noise
-                .write_message(&[], &mut buf)
-                .map_err(|_| DwellError::PeerRefused)?;
+            let size = noise.write_message(&[], &mut buf).map_err(network)?;
             io.write_all(&(size as u16).to_be_bytes())
-                .map_err(|_| DwellError::PeerRefused)?;
-            io.write_all(&buf[..size])
-                .map_err(|_| DwellError::PeerRefused)
+                .map_err(network)?;
+            io.write_all(&buf[..size]).map_err(network)
         };
         let mut receive = |noise: &mut snow::HandshakeState, io: &mut TimedStream| -> Result<()> {
             let mut header = [0; 2];
-            io.read_exact(&mut header)
-                .map_err(|_| DwellError::PeerRefused)?;
+            io.read_exact(&mut header).map_err(network)?;
             let size = u16::from_be_bytes(header) as usize;
             if size > 1024 {
-                return Err(DwellError::PeerRefused);
+                return Err(network("invalid peer handshake length"));
             }
             let mut incoming = [0; 1024];
-            io.read_exact(&mut incoming[..size])
-                .map_err(|_| DwellError::PeerRefused)?;
+            io.read_exact(&mut incoming[..size]).map_err(network)?;
             noise
                 .read_message(&incoming[..size], &mut payload)
                 .map_err(|_| DwellError::PeerRefused)?;
@@ -111,9 +106,7 @@ impl Wire {
         io.deadline = None;
         Ok(Self {
             io,
-            noise: noise
-                .into_transport_mode()
-                .map_err(|_| DwellError::PeerRefused)?,
+            noise: noise.into_transport_mode().map_err(network)?,
         })
     }
 

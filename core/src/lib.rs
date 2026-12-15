@@ -145,6 +145,8 @@ pub struct SyncReport {
     pub peers: u64,
     #[uniffi(default = [])]
     pub peer_errors: Vec<String>,
+    #[uniffi(default = None)]
+    pub relay_error: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -618,6 +620,7 @@ impl Dwell {
             let mut report = SyncReport {
                 peers: 0,
                 peer_errors: vec![],
+                relay_error: None,
                 pushed_spans: 0,
                 pulled_spans: 0,
                 skipped_batches: 0,
@@ -631,16 +634,18 @@ impl Dwell {
                 .clone();
             let peers = match running {
                 Some(peers) => Some(peers),
-                None => match p2p::Peers::browse_only(Arc::downgrade(&self.inner), &code) {
-                    Ok(peers) => {
-                        std::thread::sleep(std::time::Duration::from_secs(3));
-                        Some(peers)
+                None => {
+                    match p2p::Peers::browse_only(Arc::downgrade(&self.inner), &code, generation) {
+                        Ok(peers) => {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            Some(peers)
+                        }
+                        Err(error) => {
+                            report.peer_errors.push(error.to_string());
+                            None
+                        }
                     }
-                    Err(error) => {
-                        report.peer_errors.push(error.to_string());
-                        None
-                    }
-                },
+                }
             };
             if self.inner.store().meta_i64(store::meta::SYNC_GENERATION)? != generation {
                 report.finished_at_ms = now_ms();
@@ -655,10 +660,14 @@ impl Dwell {
                     return Ok(report);
                 }
                 // Learn relay filters before forwarding any activity to it.
-                let (pulled, skipped) = self.pull(&client, generation)?;
-                report.pulled_spans += pulled;
-                report.skipped_batches = skipped;
-                report.pushed_spans += self.push(&client, generation)?;
+                let result = (|| {
+                    let (pulled, skipped) = self.pull(&client, generation)?;
+                    report.pulled_spans += pulled;
+                    report.skipped_batches = skipped;
+                    report.pushed_spans += self.push(&client, generation)?;
+                    Ok::<(), DwellError>(())
+                })();
+                report.relay_error = result.err().map(|error| error.to_string());
             }
             report.finished_at_ms = now_ms();
             Ok(report)

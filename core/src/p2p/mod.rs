@@ -30,23 +30,30 @@ pub(super) struct Permit {
 }
 
 impl Limits {
-    fn reserve(self: &Arc<Self>, stream: &TcpStream) -> Result<Permit, DwellError> {
+    fn reserve(
+        self: &Arc<Self>,
+        stream: &TcpStream,
+        role: Role,
+    ) -> Result<Option<Permit>, DwellError> {
         let mut streams = self.streams.lock().unwrap_or_else(|p| p.into_inner());
         if self.stopped.load(Ordering::Acquire)
             || streams.len() >= 8
-            || self.handshakes.load(Ordering::Acquire) >= 2
+            || (matches!(role, Role::Responder) && self.handshakes.load(Ordering::Acquire) >= 2)
         {
-            return Err(network("peer connection limit reached"));
+            return Ok(None);
         }
         let clone = stream.try_clone().map_err(network)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         streams.insert(id, clone);
-        self.handshakes.fetch_add(1, Ordering::AcqRel);
-        Ok(Permit {
+        let handshaking = matches!(role, Role::Responder);
+        if handshaking {
+            self.handshakes.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(Some(Permit {
             limits: self.clone(),
             id,
-            handshaking: true,
-        })
+            handshaking,
+        }))
     }
 
     fn stop(&self) {
@@ -102,7 +109,12 @@ impl State {
             previous.stop();
         }
         if let Some((_, code)) = config {
-            self.running = Some(Peers::start(Arc::downgrade(inner), &code, host)?);
+            self.running = Some(Peers::start(
+                Arc::downgrade(inner),
+                &code,
+                generation,
+                host,
+            )?);
         }
         Ok(())
     }
@@ -128,27 +140,44 @@ pub(crate) struct Peers {
 }
 
 impl Peers {
-    pub fn start(inner: Weak<Inner>, code: &str, host: bool) -> Result<Arc<Self>, DwellError> {
+    pub fn start(
+        inner: Weak<Inner>,
+        code: &str,
+        generation: i64,
+        host: bool,
+    ) -> Result<Arc<Self>, DwellError> {
         let discovery = Arc::new(MdnsDiscovery::new(code)?);
-        Self::with_discovery(inner, discovery, host, true)
+        Self::with_discovery(inner, discovery, generation, host, true)
     }
 
-    pub fn browse_only(inner: Weak<Inner>, code: &str) -> Result<Arc<Self>, DwellError> {
-        Self::with_discovery(inner, Arc::new(MdnsDiscovery::new(code)?), false, false)
+    pub fn browse_only(
+        inner: Weak<Inner>,
+        code: &str,
+        generation: i64,
+    ) -> Result<Arc<Self>, DwellError> {
+        Self::with_discovery(
+            inner,
+            Arc::new(MdnsDiscovery::new(code)?),
+            generation,
+            false,
+            false,
+        )
     }
 
     fn with_discovery(
         inner: Weak<Inner>,
         discovery: Arc<dyn Discovery>,
+        generation: i64,
         host: bool,
         coordinate: bool,
     ) -> Result<Arc<Self>, DwellError> {
-        let generation = inner
-            .upgrade()
-            .ok_or_else(|| network("Dwell closed"))?
-            .store()
-            .meta_i64(crate::store::meta::SYNC_GENERATION)?;
-        let listener = if host { Some(bind()?) } else { None };
+        let listener = if host {
+            Some(bind(7854, |domain| {
+                Socket::new(domain, Type::STREAM, Some(Protocol::TCP))
+            })?)
+        } else {
+            None
+        };
         let port = listener
             .as_ref()
             .map(|l| l.local_addr().map(|a| a.port()))
@@ -179,16 +208,18 @@ impl Peers {
                     while !limits.stopped.load(Ordering::Acquire) {
                         match listener.accept() {
                             Ok((stream, addr))
-                                if local_address(addr.ip())
-                                    && stream
-                                        .local_addr()
-                                        .is_ok_and(|local| lan_source(local.ip())) =>
+                                if stream.local_addr().is_ok_and(|local| {
+                                    if_addrs::get_if_addrs().is_ok_and(|interfaces| {
+                                        lan_route(local.ip(), addr, &interfaces)
+                                    })
+                                }) =>
                             {
                                 if let Err(error) = stream.set_nonblocking(false) {
                                     eprintln!("Dwell: peer socket: {error}");
                                     continue;
                                 }
-                                let Ok(mut permit) = limits.reserve(&stream) else {
+                                let Ok(Some(mut permit)) = limits.reserve(&stream, Role::Responder)
+                                else {
                                     continue;
                                 };
                                 let inner = inner.clone();
@@ -319,19 +350,30 @@ impl Peers {
                 })
                 .map_err(network)?;
                 probe.connect(addr).map_err(network)?;
-                if !lan_source(probe.local_addr().map_err(network)?.ip()) {
+                if !lan_route(
+                    probe.local_addr().map_err(network)?.ip(),
+                    *addr,
+                    &if_addrs::get_if_addrs().map_err(network)?,
+                ) {
                     return Err(network("peer route is not on the LAN"));
                 }
                 let stream =
                     TcpStream::connect_timeout(addr, Duration::from_secs(2)).map_err(network)?;
-                if !lan_source(stream.local_addr().map_err(network)?.ip()) {
+                if !lan_route(
+                    stream.local_addr().map_err(network)?.ip(),
+                    *addr,
+                    &if_addrs::get_if_addrs().map_err(network)?,
+                ) {
                     return Err(network("peer route is not on the LAN"));
                 }
-                let mut permit = self.limits.reserve(&stream)?;
+                let Some(mut permit) = self.limits.reserve(&stream, Role::Initiator)? else {
+                    return Ok(None);
+                };
                 session::exchange(inner, stream, Role::Initiator, self.generation, &mut permit)
+                    .map(Some)
             })();
             match result {
-                Ok(outcome) => {
+                Ok(Some(outcome)) => {
                     self.failures
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
@@ -339,7 +381,11 @@ impl Peers {
                     self.saw(&outcome.device_id, *addr);
                     return Ok(Some(outcome));
                 }
+                Ok(None) => return Ok(None),
                 Err(error) => {
+                    inner
+                        .store()
+                        .peer_failed(self.generation, &addr.to_string())?;
                     self.failures
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
@@ -359,6 +405,7 @@ impl Peers {
                 vec![]
             }
         };
+        let discovered = found.len();
         match inner.store().peer_addresses() {
             Ok(addresses) => found.extend(
                 addresses
@@ -373,7 +420,7 @@ impl Peers {
         }
         let mut addresses = HashSet::new();
         let mut devices = HashSet::new();
-        for mut candidate in found {
+        for (index, mut candidate) in found.into_iter().enumerate() {
             candidate.addrs.retain(|a| addresses.insert(*a));
             match self.contact(inner, &candidate) {
                 Ok(Some(outcome)) => {
@@ -384,7 +431,9 @@ impl Peers {
                 Ok(None) => {}
                 Err(error) => {
                     eprintln!("Dwell: peer sync: {error}");
-                    report.peer_errors.push(error.to_string());
+                    if index < discovered {
+                        report.peer_errors.push(error.to_string());
+                    }
                 }
             }
         }
@@ -427,24 +476,26 @@ impl Drop for Peers {
     }
 }
 
-fn bind() -> Result<TcpListener, DwellError> {
-    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).map_err(network)?;
-    socket.set_only_v6(false).map_err(network)?;
+fn bind(
+    port: u16,
+    new_socket: impl Fn(Domain) -> std::io::Result<Socket>,
+) -> Result<TcpListener, DwellError> {
+    let (socket, ip) = match new_socket(Domain::IPV6).and_then(|socket| {
+        socket.set_only_v6(false)?;
+        Ok(socket)
+    }) {
+        Ok(socket) => (socket, "::".parse::<IpAddr>().expect("literal address")),
+        Err(_) => (
+            new_socket(Domain::IPV4).map_err(network)?,
+            "0.0.0.0".parse().expect("literal address"),
+        ),
+    };
+    socket.set_reuse_address(true).map_err(network)?;
     socket
-        .bind(
-            &"[::]:7854"
-                .parse::<SocketAddr>()
-                .expect("literal address")
-                .into(),
-        )
+        .bind(&SocketAddr::new(ip, port).into())
         .or_else(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
-                socket.bind(
-                    &"[::]:0"
-                        .parse::<SocketAddr>()
-                        .expect("literal address")
-                        .into(),
-                )
+                socket.bind(&SocketAddr::new(ip, 0).into())
             } else {
                 Err(error)
             }
@@ -455,19 +506,34 @@ fn bind() -> Result<TcpListener, DwellError> {
     Ok(socket.into())
 }
 
-fn lan_source(ip: IpAddr) -> bool {
-    let ip = match ip {
+fn lan_route(local: IpAddr, peer: SocketAddr, interfaces: &[if_addrs::Interface]) -> bool {
+    let normalize = |ip| match ip {
         IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4),
         ip => ip,
     };
-    ip.is_loopback()
-        || if_addrs::get_if_addrs().is_ok_and(|interfaces| {
-            interfaces.iter().any(|interface| {
-                interface.ip() == ip
-                    && !interface.is_p2p()
-                    && discovery::lan_interface(&interface.name)
-            })
-        })
+    let local = normalize(local);
+    let ip = normalize(peer.ip());
+    if !local_address(ip) {
+        return false;
+    }
+    if local.is_loopback() {
+        return ip.is_loopback();
+    }
+    interfaces.iter().any(|interface| {
+        if interface.ip() != local || interface.is_p2p() || !discovery::lan_interface(&interface.name) {
+            return false;
+        }
+        match (&interface.addr, ip) {
+            (if_addrs::IfAddr::V4(addr), IpAddr::V4(ip)) => {
+                ip.is_link_local() || (u32::from(ip) & u32::from(addr.netmask)) == (u32::from(addr.ip) & u32::from(addr.netmask))
+            }
+            (if_addrs::IfAddr::V6(addr), IpAddr::V6(ip)) => {
+                let scope_ok = !ip.is_unicast_link_local() || matches!(peer, SocketAddr::V6(peer) if Some(peer.scope_id()) == interface.index);
+                scope_ok && (ip.is_unicast_link_local() || (u128::from(ip) & u128::from(addr.netmask)) == (u128::from(addr.ip) & u128::from(addr.netmask)))
+            }
+            _ => false,
+        }
+    })
 }
 
 fn is_own_ip(ip: IpAddr) -> bool {

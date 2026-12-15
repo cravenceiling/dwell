@@ -44,7 +44,7 @@ fn exchange(
     let responder = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let limits = Arc::new(Limits::default());
-        let mut permit = limits.reserve(&stream).unwrap();
+        let mut permit = limits.reserve(&stream, Role::Responder).unwrap().unwrap();
         session::exchange(
             &b.inner,
             stream,
@@ -55,7 +55,7 @@ fn exchange(
     });
     let stream = TcpStream::connect(address).unwrap();
     let limits = Arc::new(Limits::default());
-    let mut permit = limits.reserve(&stream).unwrap();
+    let mut permit = limits.reserve(&stream, Role::Responder).unwrap().unwrap();
     let initiator = session::exchange(
         &a.inner,
         stream,
@@ -82,7 +82,7 @@ fn raw_responder(
     let handle = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let limits = Arc::new(Limits::default());
-        let mut permit = limits.reserve(&stream).unwrap();
+        let mut permit = limits.reserve(&stream, Role::Responder).unwrap().unwrap();
         session::exchange(
             &dwell.inner,
             stream,
@@ -134,7 +134,7 @@ fn wrong_code_refuses_before_any_application_data() {
     let (a, b) = (device("A", 1), device("B", 2));
     a.record_interval(0, 60_000, terminal()).unwrap();
     let (initiator, responder) = exchange(&a, &b);
-    assert!(matches!(initiator, Err(DwellError::PeerRefused)));
+    assert!(matches!(initiator, Err(DwellError::Network(_))));
     assert!(matches!(responder, Err(DwellError::PeerRefused)));
     assert_eq!(a.recent_spans(10).unwrap().len(), 1);
     assert_eq!(b.recent_spans(10).unwrap().len(), 0);
@@ -306,10 +306,24 @@ fn account_switch_interrupts_old_sessions_and_never_exports_old_origins() {
         sync_code: sync::encode_code(&[7; 32]),
     }))
     .unwrap();
-    wire.send(&hello(&a)).unwrap();
-    drop(wire);
-    assert!(responder.join().unwrap().is_err());
+    let mut unseen = hello(&a);
+    unseen["Hello"]["device"]["id"] = "unseen-old-account".into();
+    unseen["Hello"]["filters"] = serde_json::json!({"domains": ["example.com"], "set_at_ms": 2_000_000_000_000i64, "set_by": "unseen-old-account"});
+    wire.send(&unseen).unwrap();
+    assert!(
+        matches!(responder.join().unwrap(), Err(DwellError::Network(message)) if message == "sync config changed")
+    );
     assert_eq!(b.devices().unwrap().len(), 2);
+    assert_eq!(
+        b.devices()
+            .unwrap()
+            .iter()
+            .filter(|d| d.id == "unseen-old-account")
+            .count(),
+        0
+    );
+    assert_eq!(b.site_filters().unwrap(), Vec::<String>::new());
+    drop(wire);
     assert!(b.nearby_devices().unwrap().is_empty());
     let c = device("C", 7);
     link(&b, &c);
@@ -353,6 +367,7 @@ fn empty_report() -> SyncReport {
     SyncReport {
         peers: 0,
         peer_errors: vec![],
+        relay_error: None,
         pushed_spans: 0,
         pulled_spans: 0,
         skipped_batches: 0,
@@ -363,8 +378,14 @@ fn empty_report() -> SyncReport {
 #[test]
 fn fake_discovery_counts_one_peer_and_skips_self_and_foreign_tags() {
     let (a, b) = (device("A", 9), device("B", 9));
-    let b_peers =
-        Peers::with_discovery(Arc::downgrade(&b.inner), fake(vec![]), true, false).unwrap();
+    let b_peers = Peers::with_discovery(
+        Arc::downgrade(&b.inner),
+        fake(vec![]),
+        generation(&b),
+        true,
+        false,
+    )
+    .unwrap();
     let b_address = format!("127.0.0.1:{}", b_peers.port.unwrap())
         .parse()
         .unwrap();
@@ -378,8 +399,14 @@ fn fake_discovery_counts_one_peer_and_skips_self_and_foreign_tags() {
             addrs: vec!["127.0.0.1:1".parse().unwrap()],
         },
     ]);
-    let a_peers =
-        Peers::with_discovery(Arc::downgrade(&a.inner), discovery.clone(), true, false).unwrap();
+    let a_peers = Peers::with_discovery(
+        Arc::downgrade(&a.inner),
+        discovery.clone(),
+        generation(&a),
+        true,
+        false,
+    )
+    .unwrap();
     let self_address = format!("127.0.0.1:{}", a_peers.port.unwrap())
         .parse()
         .unwrap();
@@ -487,8 +514,14 @@ fn relay_and_p2p_forward_origins_transitively() {
             sync_code: sync::encode_code(&[11; 32]),
         }))
         .unwrap();
-        let peers =
-            Peers::with_discovery(Arc::downgrade(&d.inner), fake(vec![]), false, false).unwrap();
+        let peers = Peers::with_discovery(
+            Arc::downgrade(&d.inner),
+            fake(vec![]),
+            generation(d),
+            false,
+            false,
+        )
+        .unwrap();
         d.peers.lock().unwrap().running = Some(peers);
     }
     a.record_interval(0, 60_000, terminal()).unwrap();
@@ -519,17 +552,38 @@ fn limits_bound_handshakes_connections_and_stop_closes_streams() {
     for _ in 0..8 {
         clients.push(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
         let (stream, _) = listener.accept().unwrap();
-        let mut permit = limits.reserve(&stream).unwrap();
+        let mut permit = limits.reserve(&stream, Role::Responder).unwrap().unwrap();
         permit.authenticated();
         permits.push(permit);
     }
-    assert!(limits.reserve(&clients[0]).is_err());
+    assert!(
+        limits
+            .reserve(&clients[0], Role::Responder)
+            .unwrap()
+            .is_none()
+    );
     drop(permits);
-    let _first = limits.reserve(&clients[0]).unwrap();
-    let _second = limits.reserve(&clients[1]).unwrap();
-    assert!(limits.reserve(&clients[2]).is_err());
+    let _first = limits
+        .reserve(&clients[0], Role::Responder)
+        .unwrap()
+        .unwrap();
+    let _second = limits
+        .reserve(&clients[1], Role::Responder)
+        .unwrap()
+        .unwrap();
+    assert!(
+        limits
+            .reserve(&clients[2], Role::Responder)
+            .unwrap()
+            .is_none()
+    );
     limits.stop();
-    assert!(limits.reserve(&clients[2]).is_err());
+    assert!(
+        limits
+            .reserve(&clients[2], Role::Responder)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(clients[0].read(&mut [0; 1]).unwrap(), 0);
 }
 
@@ -568,6 +622,7 @@ fn an_empty_relay_url_means_lan_only_and_an_absent_peer_is_reported() {
             tag_ok: true,
             addrs: vec![unavailable],
         }]),
+        generation(&dwell),
         false,
         false,
     )
@@ -580,4 +635,345 @@ fn an_empty_relay_url_means_lan_only_and_an_absent_peer_is_reported() {
     );
     assert_eq!(report.peer_errors.len(), 1);
     assert!(report.finished_at_ms > 0);
+}
+
+#[test]
+fn handshake_disconnect_is_a_network_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (other, _) = listener.accept().unwrap();
+    drop(other);
+    let result = wire::Wire::handshake(stream, &[1; 32], Role::Responder);
+    assert!(matches!(result, Err(DwellError::Network(_))));
+}
+
+pub(super) fn interface(name: &str, ip: &str, mask: &str) -> if_addrs::Interface {
+    let addr = match (ip.parse().unwrap(), mask.parse().unwrap()) {
+        (IpAddr::V4(ip), IpAddr::V4(netmask)) => if_addrs::IfAddr::V4(if_addrs::Ifv4Addr {
+            ip,
+            netmask,
+            prefixlen: 24,
+            broadcast: None,
+        }),
+        (IpAddr::V6(ip), IpAddr::V6(netmask)) => if_addrs::IfAddr::V6(if_addrs::Ifv6Addr {
+            ip,
+            netmask,
+            prefixlen: 64,
+            broadcast: None,
+        }),
+        _ => panic!("address family mismatch"),
+    };
+    if_addrs::Interface {
+        name: name.into(),
+        addr,
+        index: Some(3),
+        oper_status: if_addrs::IfOperStatus::Up,
+        is_p2p: false,
+        #[cfg(windows)]
+        adapter_name: name.into(),
+    }
+}
+
+#[test]
+fn lan_routes_require_an_on_link_peer_and_a_lan_interface() {
+    let ethernet = interface("en0", "192.168.1.20", "255.255.255.0");
+    let carrier = interface("ccmni0", "10.24.1.1", "255.255.255.0");
+    let ipv6 = interface("en0", "fd12:3456::20", "ffff:ffff:ffff:ffff::");
+    let local_link = interface("en0", "fe80::20", "ffff:ffff:ffff:ffff::");
+    let interfaces = [ethernet, carrier, ipv6, local_link];
+    for (local, peer, expected) in [
+        ("192.168.1.20", "192.168.1.38:7854", true),
+        ("192.168.1.20", "192.168.2.38:7854", false),
+        ("192.168.1.20", "10.24.1.38:7854", false),
+        ("192.168.1.20", "169.254.2.38:7854", true),
+        ("10.24.1.1", "192.168.1.38:7854", false),
+        ("10.24.1.1", "10.24.1.38:7854", false),
+        ("fd12:3456::20", "[fd12:3456::38]:7854", true),
+        ("fd12:3456::20", "[fd12:3457::38]:7854", false),
+        ("fe80::20", "[fe80::38%3]:7854", true),
+        ("fe80::20", "[fe80::38%4]:7854", false),
+        ("127.0.0.1", "127.0.0.1:7854", true),
+        ("::ffff:127.0.0.1", "127.0.0.1:7854", true),
+        ("::1", "[::1]:7854", true),
+        ("127.0.0.1", "192.168.1.38:7854", false),
+    ] {
+        assert_eq!(
+            lan_route(local.parse().unwrap(), peer.parse().unwrap(), &interfaces),
+            expected,
+            "{local} -> {peer}"
+        );
+    }
+    for name in [
+        "ccmni0",
+        "v4-rmnet0",
+        "ztabc123",
+        "p2p-wlan0",
+        "br-test",
+        "utun4",
+        "wg0",
+    ] {
+        let interface = interface(name, "192.168.1.20", "255.255.255.0");
+        assert!(
+            !lan_route(
+                "192.168.1.20".parse().unwrap(),
+                "192.168.1.38:7854".parse().unwrap(),
+                &[interface]
+            ),
+            "{name}"
+        );
+    }
+    let mut p2p = interface("en0", "192.168.1.20", "255.255.255.0");
+    p2p.is_p2p = true;
+    assert!(!lan_route(
+        "192.168.1.20".parse().unwrap(),
+        "192.168.1.38:7854".parse().unwrap(),
+        &[p2p]
+    ));
+}
+
+#[test]
+fn two_inbound_handshakes_do_not_block_an_outbound_sync() {
+    let (a, b) = (device("A", 13), device("B", 13));
+    let a_peers = Peers::with_discovery(
+        Arc::downgrade(&a.inner),
+        fake(vec![]),
+        generation(&a),
+        false,
+        false,
+    )
+    .unwrap();
+    let b_peers = Peers::with_discovery(
+        Arc::downgrade(&b.inner),
+        fake(vec![]),
+        generation(&b),
+        true,
+        false,
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (_other, _) = listener.accept().unwrap();
+    let _first = a_peers
+        .limits
+        .reserve(&stream, Role::Responder)
+        .unwrap()
+        .unwrap();
+    let _second = a_peers
+        .limits
+        .reserve(&stream, Role::Responder)
+        .unwrap()
+        .unwrap();
+    a.record_interval(0, 60_000, terminal()).unwrap();
+    let candidate = Found {
+        tag_ok: true,
+        addrs: vec![
+            format!("127.0.0.1:{}", b_peers.port.unwrap())
+                .parse()
+                .unwrap(),
+        ],
+    };
+    let outcome = a_peers.contact(&a.inner, &candidate).unwrap().unwrap();
+    assert_eq!((outcome.pushed, outcome.pulled), (1, 0));
+    assert_eq!(a_peers.limits.handshakes.load(Ordering::Acquire), 2);
+    assert_eq!(a_peers.failures.lock().unwrap().len(), 0);
+    assert_eq!(b.recent_spans(10).unwrap()[0].end_ms, 60_000);
+    let mut full = vec![];
+    for _ in 0..6 {
+        full.push(
+            a_peers
+                .limits
+                .reserve(&stream, Role::Initiator)
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    assert!(a_peers.contact(&a.inner, &candidate).unwrap().is_none());
+    assert_eq!(a_peers.failures.lock().unwrap().len(), 0);
+    assert_eq!(a.inner.store().peer_addresses().unwrap().len(), 1);
+    b_peers.stop();
+}
+
+#[test]
+fn cached_only_failures_stay_out_of_the_report_and_expire_after_five_attempts() {
+    let a = device("A", 14);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let unavailable = listener.local_addr().unwrap();
+    drop(listener);
+    let a_generation = generation(&a);
+    a.inner
+        .store()
+        .note_peer(
+            a_generation,
+            &WireDevice {
+                id: "retired-phone".into(),
+                name: "Phone".into(),
+                platform: Platform::Android,
+            },
+            &unavailable.to_string(),
+            true,
+        )
+        .unwrap();
+    for attempt in 1..=5 {
+        // A fresh runtime proves the failure count survives discovery restarts.
+        let peers = Peers::with_discovery(
+            Arc::downgrade(&a.inner),
+            fake(vec![]),
+            generation(&a),
+            false,
+            false,
+        )
+        .unwrap();
+        let mut report = empty_report();
+        peers.sync(&a.inner, &mut report);
+        assert_eq!(
+            (report.peers, report.pushed_spans, report.pulled_spans),
+            (0, 0, 0)
+        );
+        assert_eq!(report.peer_errors, Vec::<String>::new());
+        assert_eq!(
+            a.inner.store().peer_addresses().unwrap().len(),
+            usize::from(attempt < 5)
+        );
+    }
+    assert_eq!(a.nearby_devices().unwrap()[0].name, "Phone");
+}
+
+#[test]
+fn stale_runtime_keeps_the_generation_captured_with_its_discovery_key() {
+    let a = device("A", 15);
+    let old_generation = generation(&a);
+    assert_eq!(old_generation, 1);
+    a.set_sync_config(Some(SyncConfig {
+        server_url: None,
+        sync_code: sync::encode_code(&[16; 32]),
+    }))
+    .unwrap();
+    assert_eq!(generation(&a), 2);
+    let peers = Peers::with_discovery(
+        Arc::downgrade(&a.inner),
+        fake(vec![]),
+        old_generation,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(peers.generation, 1);
+    assert!(
+        peers
+            .contact(
+                &a.inner,
+                &Found {
+                    tag_ok: true,
+                    addrs: vec!["127.0.0.1:1".parse().unwrap()]
+                }
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(peers.failures.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn listener_reuses_a_port_after_a_session_and_falls_back_without_ipv6() {
+    let ipv4_only = |domain| {
+        if domain == Domain::IPV6 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "IPv6 disabled",
+            ));
+        }
+        Socket::new(domain, Type::STREAM, Some(Protocol::TCP))
+    };
+    let listener = bind(0, ipv4_only).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert!(listener.local_addr().unwrap().is_ipv4());
+    assert!(socket2::SockRef::from(&listener).reuse_address().unwrap());
+    let mut client = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    drop(stream);
+    assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
+    drop(client);
+    drop(listener);
+    let restarted = bind(port, ipv4_only).unwrap();
+    assert_eq!(restarted.local_addr().unwrap().port(), port);
+}
+
+#[test]
+fn relay_errors_preserve_successful_lan_results() {
+    for fail_pull in [true, false] {
+        let (a, b) = (device("A", 17), device("B", 17));
+        let relay = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", relay.server_addr().to_ip().unwrap());
+        a.set_sync_config(Some(SyncConfig {
+            server_url: Some(url),
+            sync_code: sync::encode_code(&[17; 32]),
+        }))
+        .unwrap();
+        let relay_thread = thread::spawn(move || {
+            if !fail_pull {
+                let request = relay.recv().unwrap();
+                assert_eq!(request.method(), &tiny_http::Method::Get);
+                request
+                    .respond(tiny_http::Response::from_string(
+                        r#"{"batches":[],"more":false,"head":0}"#,
+                    ))
+                    .unwrap();
+            }
+            let request = relay.recv().unwrap();
+            assert_eq!(
+                request.method(),
+                &if fail_pull {
+                    tiny_http::Method::Get
+                } else {
+                    tiny_http::Method::Post
+                }
+            );
+            request
+                .respond(
+                    tiny_http::Response::from_string("relay unavailable").with_status_code(503),
+                )
+                .unwrap();
+        });
+        let b_peers = Peers::with_discovery(
+            Arc::downgrade(&b.inner),
+            fake(vec![]),
+            generation(&b),
+            true,
+            false,
+        )
+        .unwrap();
+        let peers = Peers::with_discovery(
+            Arc::downgrade(&a.inner),
+            fake(vec![Found {
+                tag_ok: true,
+                addrs: vec![
+                    format!("127.0.0.1:{}", b_peers.port.unwrap())
+                        .parse()
+                        .unwrap(),
+                ],
+            }]),
+            generation(&a),
+            false,
+            false,
+        )
+        .unwrap();
+        a.peers.lock().unwrap().running = Some(peers);
+        a.record_interval(0, 60_000, terminal()).unwrap();
+        b.record_interval(60_000, 90_000, terminal()).unwrap();
+        let report = a.sync_now().unwrap();
+        assert_eq!(
+            (report.peers, report.pushed_spans, report.pulled_spans),
+            (1, 1, 1)
+        );
+        assert_eq!(report.peer_errors, Vec::<String>::new());
+        assert_eq!(
+            report.relay_error.as_deref(),
+            Some("server rejected request: 503 relay unavailable")
+        );
+        assert!(report.finished_at_ms > 0);
+        assert_eq!(a.recent_spans(10).unwrap().len(), 2);
+        assert_eq!(b.recent_spans(10).unwrap().len(), 2);
+        relay_thread.join().unwrap();
+        b_peers.stop();
+    }
 }

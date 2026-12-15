@@ -1046,7 +1046,13 @@ fn sync_needs_a_valid_code() {
             sync_code: code
         })
     );
-    assert!(matches!(m.sync_now(), Err(DwellError::Network(_))));
+    assert!(
+        m.sync_now()
+            .unwrap()
+            .relay_error
+            .unwrap()
+            .starts_with("network: ")
+    );
     m.set_sync_config(None).unwrap();
     assert_eq!(m.sync_config().unwrap(), None);
 }

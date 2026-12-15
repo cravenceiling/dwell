@@ -75,6 +75,7 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     INSERT INTO meta (key, value) VALUES ('p2p_migrate_accounts', '1');
 "#,
+    "ALTER TABLE peers ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub mod meta {
@@ -217,9 +218,18 @@ impl Store {
                 )
                 .optional()?;
             if let Some(keys) = code.as_deref().map(crate::sync::Keys::derive).transpose()? {
-                conn.execute("UPDATE devices SET account = ?1", [&keys.space_id])?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                // Legacy remote origins have no account history. Relearn it from this relay.
+                tx.execute(
+                    "UPDATE devices SET account = ?1 WHERE id = ?2",
+                    params![keys.space_id, device_id],
+                )?;
+                put_meta(&tx, meta::PULL_CURSOR, None)?;
+                put_meta(&tx, "p2p_migrate_accounts", None)?;
+                tx.commit()?;
+            } else {
+                put_meta(&conn, "p2p_migrate_accounts", None)?;
             }
-            put_meta(&conn, "p2p_migrate_accounts", None)?;
         }
         let maintenance_path = (!path.is_empty() && path != ":memory:").then_some(real);
         Ok(Store {
@@ -647,7 +657,7 @@ impl Store {
         .space_id;
         tx.execute("INSERT INTO devices(id, name, platform, account) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = excluded.name, platform = excluded.platform, account = excluded.account", params![device.id, device.name, platform_str(device.platform), account])?;
         let now = crate::now_ms();
-        tx.execute("INSERT INTO peers(device_id, last_addr, last_seen_ms, last_synced_ms) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(device_id) DO UPDATE SET last_addr = CASE WHEN excluded.last_addr = '' THEN peers.last_addr ELSE excluded.last_addr END, last_seen_ms = excluded.last_seen_ms, last_synced_ms = MAX(peers.last_synced_ms, excluded.last_synced_ms)", params![device.id, addr, now, if synced { now } else { 0 }])?;
+        tx.execute("INSERT INTO peers(device_id, last_addr, last_seen_ms, last_synced_ms) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(device_id) DO UPDATE SET last_addr = CASE WHEN excluded.last_addr = '' THEN peers.last_addr ELSE excluded.last_addr END, last_seen_ms = excluded.last_seen_ms, last_synced_ms = MAX(peers.last_synced_ms, excluded.last_synced_ms), failures = CASE WHEN excluded.last_synced_ms > 0 THEN 0 ELSE peers.failures END", params![device.id, addr, now, if synced { now } else { 0 }])?;
         tx.commit()?;
         Ok(true)
     }
@@ -660,7 +670,7 @@ impl Store {
             return Ok(());
         }
         tx.execute(
-            "UPDATE peers SET last_synced_ms = ?1 WHERE device_id = ?2",
+            "UPDATE peers SET last_synced_ms = ?1, failures = 0 WHERE device_id = ?2",
             params![crate::now_ms(), device_id],
         )?;
         tx.commit()?;
@@ -668,12 +678,21 @@ impl Store {
     }
 
     pub fn peer_addresses(&self) -> Result<Vec<String>> {
+        self.conn.execute(
+            "UPDATE peers SET last_addr = '' WHERE failures >= 5 OR last_synced_ms <= ?1",
+            [crate::now_ms() - 14 * 24 * 60 * 60 * 1000],
+        )?;
         let mut stmt = self
             .conn
             .prepare("SELECT last_addr FROM peers WHERE last_synced_ms > 0 AND last_addr != ''")?;
         Ok(stmt
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn peer_failed(&self, generation: i64, addr: &str) -> Result<()> {
+        self.conn.execute("UPDATE peers SET failures = failures + 1, last_addr = CASE WHEN failures >= 4 THEN '' ELSE last_addr END WHERE last_addr = ?1 AND COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?2), 0) = ?3", params![addr, meta::SYNC_GENERATION, generation])?;
+        Ok(())
     }
 
     pub fn peers(&self) -> Result<Vec<crate::PeerInfo>> {
@@ -1192,6 +1211,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cached_addresses_expire_after_fourteen_days_and_success_resets_failures() {
+        let mut store = Store::open(":memory:", true).unwrap();
+        let code = crate::sync::encode_code(&[19; 32]);
+        store.set_sync_config(Some((None, &code))).unwrap();
+        let device = crate::sync::WireDevice {
+            id: "phone".into(),
+            name: "Phone".into(),
+            platform: Platform::Android,
+        };
+        let generation = store.meta_i64(meta::SYNC_GENERATION).unwrap();
+        store
+            .note_peer(generation, &device, "127.0.0.1:7854", true)
+            .unwrap();
+        for _ in 0..4 {
+            store.peer_failed(generation, "127.0.0.1:7854").unwrap();
+        }
+        assert_eq!(store.peer_addresses().unwrap(), ["127.0.0.1:7854"]);
+        store.mark_peer_synced(generation, "phone").unwrap();
+        store.peer_failed(generation, "127.0.0.1:7854").unwrap();
+        assert_eq!(store.peer_addresses().unwrap(), ["127.0.0.1:7854"]);
+        store
+            .note_peer(generation, &device, "127.0.0.1:7854", true)
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE peers SET last_synced_ms = ?1",
+                [crate::now_ms() - 13 * 24 * 60 * 60 * 1000],
+            )
+            .unwrap();
+        assert_eq!(store.peer_addresses().unwrap(), ["127.0.0.1:7854"]);
+        store
+            .conn
+            .execute(
+                "UPDATE peers SET last_synced_ms = ?1",
+                [crate::now_ms() - 14 * 24 * 60 * 60 * 1000 - 1000],
+            )
+            .unwrap();
+        assert_eq!(store.peer_addresses().unwrap(), Vec::<String>::new());
+        assert_eq!(store.peers().unwrap().len(), 1);
+        store
+            .note_peer(generation, &device, "127.0.0.1:7854", true)
+            .unwrap();
+        for _ in 0..4 {
+            store.peer_failed(generation, "127.0.0.1:7854").unwrap();
+        }
+        assert_eq!(store.peer_addresses().unwrap(), ["127.0.0.1:7854"]);
+        store.peer_failed(generation - 1, "127.0.0.1:7854").unwrap();
+        assert_eq!(store.peer_addresses().unwrap(), ["127.0.0.1:7854"]);
+        store.peer_failed(generation, "127.0.0.1:7854").unwrap();
+        assert_eq!(store.peer_addresses().unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
     fn legacy_migration_preserves_account_and_relay_progress() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("legacy.db");
@@ -1207,14 +1280,15 @@ mod tests {
         .unwrap();
         put_meta(&conn, meta::SYNC_SERVER, Some("http://127.0.0.1:8787")).unwrap();
         put_meta(&conn, meta::PUSHED_REV, Some("17")).unwrap();
+        put_meta(&conn, meta::PULL_CURSOR, Some("27")).unwrap();
         conn.execute("INSERT INTO devices(id, name, platform) VALUES ('legacy', 'Legacy', 'linux'), ('remote', 'Other', 'android')", []).unwrap();
         conn.execute("INSERT INTO spans(device_id, id, start_ms, end_ms, app_id, app_name, rev) VALUES ('legacy', 's1', 0, 60000, 'terminal', 'Terminal', 17), ('remote', 's2', 60000, 90000, 'terminal', 'Terminal', 4)", []).unwrap();
         drop(conn);
-        let store = Store::open(path.to_str().unwrap(), false).unwrap();
+        let mut store = Store::open(path.to_str().unwrap(), false).unwrap();
         let account = "e44c35f296b205783c35f8bd45da5f74";
         assert_eq!(
             store.vector(account).unwrap(),
-            Vector::from([("legacy".into(), 17), ("remote".into(), 4)])
+            Vector::from([("legacy".into(), 17)])
         );
         assert_eq!(
             store.relay_vector().unwrap(),
@@ -1225,9 +1299,45 @@ mod tests {
                 .conn
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            2
+            3
         );
         assert_eq!(store.meta("p2p_migrate_accounts").unwrap(), None);
+        assert_eq!(store.meta_i64(meta::PULL_CURSOR).unwrap(), 0);
+        assert_eq!(store.recent_spans(10).unwrap().len(), 2);
+        let generation = store.meta_i64(meta::SYNC_GENERATION).unwrap();
+        let batch = crate::sync::Batch {
+            device: crate::sync::WireDevice {
+                id: "remote".into(),
+                name: "Other".into(),
+                platform: Platform::Android,
+            },
+            spans: store
+                .recent_spans(10)
+                .unwrap()
+                .into_iter()
+                .filter(|s| s.device_id == "remote")
+                .collect(),
+            filters: None,
+        };
+        store
+            .merge_remote(generation, &batch, Some((meta::PULL_CURSOR, 27)))
+            .unwrap();
+        assert_eq!(
+            store.vector(account).unwrap(),
+            Vector::from([("legacy".into(), 17), ("remote".into(), 4)])
+        );
+        assert_eq!(
+            store.relay_vector().unwrap(),
+            Vector::from([("legacy".into(), 17), ("remote".into(), 4)])
+        );
+        assert_eq!(store.meta_i64(meta::PULL_CURSOR).unwrap(), 27);
+        assert!(
+            store
+                .next_batch(account, &store.relay_vector().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(store.recent_spans(10).unwrap().len(), 2);
     }
 
     #[test]

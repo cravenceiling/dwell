@@ -72,6 +72,7 @@ pub fn on(s: &mut Dash) {
                 skipped_batches: 0,
                 peers: 0,
                 peer_errors: vec![],
+                relay_error: None,
                 finished_at_ms: at.as_millisecond(),
             },
         }),
