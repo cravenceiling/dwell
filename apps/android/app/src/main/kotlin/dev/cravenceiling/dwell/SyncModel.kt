@@ -1,7 +1,7 @@
 package dev.cravenceiling.dwell
 
 import android.app.Application
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +84,7 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
 fun joinCode(input: String): String {
     val value = input.trim()
     if (!value.contains("://")) return value
-    val uri = Uri.parse(value)
+    val uri = value.toUri()
     require(uri.scheme == "dwell" && uri.host == "join" && uri.getQueryParameter("v") == "1") {
         "That isn't a Dwell join link."
     }

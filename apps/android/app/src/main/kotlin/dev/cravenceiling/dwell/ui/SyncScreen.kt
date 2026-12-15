@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -62,7 +63,6 @@ import dev.cravenceiling.dwell.SyncState
 import dev.cravenceiling.dwell.joinCode
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.launch
 
 class SyncActions(
@@ -222,7 +222,7 @@ private fun Configured(serverUrl: String, code: String, state: SyncState, action
             Text(peer.name, style = MaterialTheme.typography.titleSmall)
             val minutes = ((System.currentTimeMillis() - peer.lastSyncedMs).coerceAtLeast(0) / 60_000)
             val status = when {
-                !peer.nearby -> "Last seen ${SimpleDateFormat("EEE", Locale.getDefault()).format(Date(peer.lastSeenMs))}"
+                !peer.nearby -> "Last seen ${SimpleDateFormat("EEE", LocalConfiguration.current.locales[0]).format(Date(peer.lastSeenMs))}"
                 peer.lastSyncedMs <= 0 -> "Nearby, waiting to sync"
                 minutes == 0L -> "Nearby, synced just now"
                 minutes < 60 -> "Nearby, synced $minutes min ago"

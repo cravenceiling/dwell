@@ -58,7 +58,7 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        // Robolectric's SDK 36 sandbox reaches into FileDescriptor.
+        // Robolectric's SDK 36 sandbox reaches into FileDescriptor and UniFFI's SystemCleaner.
         unitTests.all {
             it.jvmArgs(
                 "--add-exports=java.base/jdk.internal.access=ALL-UNNAMED",
