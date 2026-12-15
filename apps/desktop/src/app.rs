@@ -1,5 +1,6 @@
 //! The process: the store, the three windows, background threads, signals and the exit code.
 
+use crate::breaks::{Action, Breaks};
 use crate::demo::Demo;
 use crate::platform::{self, Instance, Pref};
 use crate::store::Store;
@@ -7,6 +8,7 @@ use crate::sync::{self, SyncState, Trigger};
 use crate::ui::dash::{Dash, Overlay};
 use crate::ui::dash_view;
 use crate::ui::fatal::{self, Fatal};
+use crate::ui::look_away::{self, LookAway};
 use crate::ui::panel::{self, Panel};
 use crate::ui::settings;
 use crate::{day, icons, scenes};
@@ -44,6 +46,7 @@ pub struct Shared {
     pub icons: icons::Seeds,
     /// The one source of truth for sync status.
     pub sync: Mutex<SyncState>,
+    pub breaks: Mutex<Breaks>,
     /// Set once the windows exist, before the loop starts.
     pub ui: OnceLock<Handles>,
 }
@@ -52,6 +55,36 @@ pub struct Handles {
     pub dash: AppHandle<Dash>,
     pub panel: AppHandle<Panel>,
     pub fatal: AppHandle<Fatal>,
+    pub look_away: OnceLock<Vec<rune::OverlayHandle<LookAway>>>,
+}
+
+impl Shared {
+    pub fn break_action(&self, action: Option<Action>) {
+        let Some(ui) = self.ui.get() else {
+            return;
+        };
+        match action {
+            Some(Action::Show { until_ms }) if !self.demo && !FAILED.load(Ordering::Acquire) => {
+                for overlay in ui.look_away.get().into_iter().flatten() {
+                    overlay.update(move |s, tx| {
+                        s.until_ms = until_ms;
+                        s.now_ms = now_ms();
+                        tx.wake_after(Duration::from_secs(1));
+                    });
+                    overlay.fade_in(Duration::from_millis(300));
+                }
+                if let Some(primary) = ui.look_away.get().and_then(|overlays| overlays.first()) {
+                    primary.request_keys();
+                }
+            }
+            Some(Action::Hide) => {
+                for overlay in ui.look_away.get().into_iter().flatten() {
+                    overlay.fade_out(Duration::from_millis(400));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Shared by the panel's focus hook (a plain `fn`) and the status item's click.
@@ -69,6 +102,9 @@ pub fn show_fatal(shared: &Shared, fatal: Fatal) {
         std::process::exit(3);
     }
     FAILED.store(true, Ordering::Release);
+    let mut breaks = shared.breaks.lock().unwrap();
+    shared.break_action(breaks.configure(Default::default(), now_ms()));
+    drop(breaks);
     if let Some(ui) = shared.ui.get() {
         ui.dash.close();
         ui.panel.close();
@@ -104,7 +140,7 @@ pub fn run(opts: Opts) -> ExitCode {
     // opens the database. Their state is built in the loop, after `late` is set.
     let late: Arc<OnceLock<Arc<Shared>>> = Arc::default();
 
-    let dash_app = {
+    let mut dash_app = {
         let late = late.clone();
         let spec = AppSpec {
             scenes: scenes::DASH,
@@ -179,10 +215,27 @@ pub fn run(opts: Opts) -> ExitCode {
     .args(opts.rune.clone())
     .windowless()
     .on_close(|_, tx| tx.quit());
+    let look_away_app = {
+        let late = late.clone();
+        App::new(AppSpec::new(
+            "Dwell break",
+            (960.0, 600.0),
+            || unreachable!(),
+            look_away::view,
+        ))
+        .args(opts.rune.clone())
+        .windowless()
+        .init(move || LookAway {
+            until_ms: 15_000,
+            now_ms: 0,
+            shared: late.get().unwrap().clone(),
+        })
+    };
     let handles = Handles {
         dash: dash_app.handle(),
         panel: panel_app.handle(),
         fatal: fatal_app.handle(),
+        look_away: OnceLock::new(),
     };
     #[cfg(target_os = "macos")]
     let panel = handles.panel.clone();
@@ -246,12 +299,17 @@ pub fn run(opts: Opts) -> ExitCode {
             Err(e) => (Arc::new(Demo::new()), None, Some(e)),
         }
     };
+    let config = store.break_reminder().unwrap_or_else(|error| {
+        eprintln!("dwell: could not load break reminders: {error}");
+        Default::default()
+    });
     let shared = Arc::new(Shared {
         store,
         demo,
         tz,
         icons: icons::Seeds::default(),
         sync: Mutex::default(),
+        breaks: Mutex::new(Breaks::new(config)),
         ui: OnceLock::new(),
     });
     let _ = shared.ui.set(handles);
@@ -259,6 +317,7 @@ pub fn run(opts: Opts) -> ExitCode {
 
     let mut tracking = None;
     let mut ticking = None;
+    let mut breaking = None;
     if !headless {
         quit_on_signals(dash.clone());
         {
@@ -300,10 +359,19 @@ pub fn run(opts: Opts) -> ExitCode {
                         },
                     )
                 });
-                tracking = Some(platform::start_tracking(core, on_fatal));
+                let seen = shared.clone();
+                tracking = Some(platform::start_tracking(
+                    core,
+                    on_fatal,
+                    Box::new(move |now, presence| {
+                        let mut breaks = seen.breaks.lock().unwrap();
+                        seen.break_action(breaks.seen(now, presence));
+                    }),
+                ));
             }
             if !demo {
                 ticking = Some(ticker(shared.clone()));
+                breaking = Some(break_ticker(shared.clone()));
             }
             dash.update(move |d, tx| {
                 d.refresh(tx);
@@ -377,17 +445,62 @@ pub fn run(opts: Opts) -> ExitCode {
             accessory: cfg!(target_os = "macos"),
         },
         opts.rune,
-        move |_| {
+        move |displays| {
+            let mut overlays = Vec::new();
+            if !demo && !FAILED.load(Ordering::Acquire) {
+                #[cfg(target_os = "macos")]
+                let gnome = false;
+                #[cfg(target_os = "linux")]
+                let gnome = platform::Kind::detect() == Some(platform::Kind::Gnome);
+                for display in displays
+                    .iter()
+                    .filter(|d| d.primary)
+                    .chain(displays.iter().filter(|d| !d.primary))
+                {
+                    let overlay = dash_app.overlay(
+                        rune::OverlaySpec::new("Dwell break", (960.0, 600.0), look_away::view)
+                            .options(rune::OverlayOptions {
+                                display: display
+                                    .id
+                                    .clone()
+                                    .map_or(rune::DisplayTarget::Primary, rune::DisplayTarget::Id),
+                                placement: Some(rune::OverlayPlacement::FullScreen),
+                                input: rune::OverlayInput::All,
+                                level: rune::OverlayLevel::AboveStatus,
+                                keys: if gnome {
+                                    rune::KeyPolicy::None
+                                } else {
+                                    rune::KeyPolicy::OnDemand
+                                },
+                                xwayland_input: gnome,
+                                exclude_from_capture: true,
+                                ..Default::default()
+                            })
+                            .on_key(LookAway::on_key)
+                            .poll(LookAway::poll)
+                            .release_gpu_when_hidden(),
+                        LookAway {
+                            until_ms: 0,
+                            now_ms: 0,
+                            shared: shared.clone(),
+                        },
+                    );
+                    overlays.push(overlay);
+                }
+            }
+            let _ = shared.ui.get().unwrap().look_away.set(overlays);
             vec![
                 WindowSpec::from_app("dash", dash_app).boxed(),
                 WindowSpec::from_app("panel", panel_app)
                     .configured_options(panel_options)
                     .boxed(),
                 WindowSpec::from_app("fatal", fatal_app).boxed(),
+                WindowSpec::from_app("look-away", look_away_app).boxed(),
             ]
         },
     );
     drop(ticking);
+    drop(breaking);
     if let Some(tracking) = tracking {
         tracking.stop();
     }
@@ -438,6 +551,45 @@ fn ticker(shared: Arc<Shared>) -> Sender<()> {
             }
             if !shared.demo && tick % 30 == 1 {
                 sync::run(&shared, Trigger::Auto);
+            }
+        }
+    });
+    stop
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn break_ticker(shared: Arc<Shared>) -> Sender<()> {
+    let (stop, stopped) = mpsc::channel();
+    std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        let mut notified_until = None;
+        while stopped.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) {
+            let mut breaks = shared.breaks.lock().unwrap();
+            let action = breaks.tick(now_ms());
+            shared.break_action(action);
+            #[cfg(target_os = "linux")]
+            {
+                if let crate::breaks::State::Breaking { until_ms } = breaks.state
+                    && notified_until != Some(until_ms)
+                    && let Some(ui) = shared.ui.get()
+                    && ui
+                        .look_away
+                        .get()
+                        .into_iter()
+                        .flatten()
+                        .any(|o| o.availability() == rune::Availability::Unavailable)
+                {
+                    crate::gpu::notify(
+                        "Time to look away",
+                        "Rest your eyes on something about 20 feet (6 m) away.",
+                    );
+                    notified_until = Some(until_ms);
+                }
             }
         }
     });

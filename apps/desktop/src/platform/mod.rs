@@ -33,3 +33,12 @@ pub enum Instance {
 pub type OnActivate = Box<dyn Fn(bool, String) + Send + Sync>;
 /// Called at most once, on any thread, when collection can't start.
 pub type OnFatal = Box<dyn FnOnce(String) + Send>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Present,
+    Away,
+    Paused,
+}
+
+pub type OnSeen = Box<dyn Fn(i64, Seen) + Send>;

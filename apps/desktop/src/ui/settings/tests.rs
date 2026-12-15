@@ -10,12 +10,15 @@ fn runtime(scene: fn(&mut Dash), dark: bool) -> Runtime<Dash> {
         tz: jiff::tz::TimeZone::UTC,
         icons: icons::Seeds::default(),
         sync: Mutex::default(),
+        breaks: Mutex::default(),
         ui: OnceLock::new(),
     });
     let mut d = Dash::new(shared, jiff::civil::date(2026, 10, 28));
     scene(&mut d);
     fn render(d: &Dash, cx: &mut Cx<Dash>) -> El {
-        view(d, crate::ui::kit(cx.system_dark()))
+        let mut popups = Vec::new();
+        let settings = view(d, crate::ui::kit(cx.system_dark()), &mut popups);
+        rune_kit::root(settings, popups)
     }
     let mut rt = Runtime::new(d, render, (720.0, 560.0), Env::new(dark, 1.0));
     rt.frame(0.0);
@@ -24,6 +27,7 @@ fn runtime(scene: fn(&mut Dash), dark: bool) -> Runtime<Dash> {
 fn off(d: &mut Dash) {
     d.overlay = Overlay::Settings;
     d.settings.config = Some(None);
+    d.settings.breaks = Some(Default::default());
     d.settings.server = TextEdit::new("https://sync.example.com");
     d.settings.autostart = None;
     d.settings.safari = None;
@@ -255,6 +259,15 @@ impl crate::store::Store for FailOnce {
     fn sync_now(&self) -> Result<dwell_core::SyncReport, dwell_core::DwellError> {
         self.demo.sync_now()
     }
+    fn break_reminder(&self) -> Result<dwell_core::BreakReminder, dwell_core::DwellError> {
+        self.demo.break_reminder()
+    }
+    fn set_break_reminder(
+        &self,
+        config: dwell_core::BreakReminder,
+    ) -> Result<(), dwell_core::DwellError> {
+        self.demo.set_break_reminder(config)
+    }
     fn goals(&self) -> Result<Vec<dwell_core::Goal>, dwell_core::DwellError> {
         self.demo.goals()
     }
@@ -274,11 +287,14 @@ fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
         tz: jiff::tz::TimeZone::UTC,
         icons: icons::Seeds::default(),
         sync: Mutex::default(),
+        breaks: Mutex::default(),
         ui: OnceLock::new(),
     });
     let d = Dash::new(shared, jiff::civil::date(2026, 10, 28));
     fn render(d: &Dash, cx: &mut Cx<Dash>) -> El {
-        view(d, crate::ui::kit(cx.system_dark()))
+        let mut popups = Vec::new();
+        let settings = view(d, crate::ui::kit(cx.system_dark()), &mut popups);
+        rune_kit::root(settings, popups)
     }
     let mut rt = Runtime::new(d, render, (720.0, 560.0), Env::new(true, 1.0));
     rt.update(open);
@@ -296,4 +312,44 @@ fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
         "a successful retry clears the error"
     );
     assert!(rt.state.settings.config.is_some());
+}
+
+#[test]
+fn reminder_toggle_and_preset_store_literal_values_without_platform_rows() {
+    let mut rt = runtime(off, true);
+    assert!(format!("{:?}", rt.elements()).contains("General"));
+    assert!(rt.find("break-every-trigger").is_none());
+    click(&mut rt, "break-reminder");
+    assert!(rt.find("break-every-trigger").is_some());
+    assert!(rt.find("break-duration-trigger").is_some());
+    assert_eq!(
+        rt.state.shared.store.break_reminder().unwrap(),
+        BreakReminder {
+            enabled: true,
+            every_ms: 1_200_000,
+            break_ms: 20_000,
+        }
+    );
+    click(&mut rt, "break-every-trigger");
+    click(&mut rt, "option1");
+    assert_eq!(
+        rt.state.shared.store.break_reminder().unwrap().every_ms,
+        1_800_000
+    );
+    click(&mut rt, "break-duration-trigger");
+    click(&mut rt, "option3");
+    assert_eq!(
+        rt.state.shared.store.break_reminder().unwrap().break_ms,
+        300_000
+    );
+    click(&mut rt, "break-reminder");
+    assert!(rt.find("break-every-trigger").is_none());
+    assert_eq!(
+        rt.state.shared.store.break_reminder().unwrap(),
+        BreakReminder {
+            enabled: false,
+            every_ms: 1_800_000,
+            break_ms: 300_000,
+        }
+    );
 }

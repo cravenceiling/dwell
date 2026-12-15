@@ -4,6 +4,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 mod apps;
+mod breaks;
+pub use breaks::BreakReminder;
 mod day;
 pub use day::{DayDetail, DayItem, DayQuery, DeviceDay, ItemKind, Session};
 mod goals;
@@ -449,6 +451,23 @@ impl Dwell {
         self.inner
             .store()
             .set_meta(goals::META_KEY, value.as_deref())
+    }
+
+    /// This device's reminder settings. They never sync.
+    pub fn break_reminder(&self) -> Result<BreakReminder, DwellError> {
+        Ok(self
+            .inner
+            .store()
+            .meta(breaks::META_KEY)?
+            .and_then(|value| serde_json::from_str::<BreakReminder>(&value).ok())
+            .filter(|config| config.check().is_ok())
+            .unwrap_or_default())
+    }
+
+    pub fn set_break_reminder(&self, config: BreakReminder) -> Result<(), DwellError> {
+        config.check()?;
+        let value = serde_json::to_string(&config).expect("reminder settings serialize");
+        self.inner.store().set_meta(breaks::META_KEY, Some(&value))
     }
 
     /// A fresh random sync code for a new account.

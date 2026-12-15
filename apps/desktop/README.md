@@ -154,6 +154,19 @@ Click a device label to show only that device, and a browser tile to show its we
 
 Appearance and reduced motion follow the system. App colours come from installed icons; sites and missing icons use stable colours. No favicons are fetched. Labels appear only when the whole text fits.
 
+## Look-away reminders
+
+Turn on Settings > General > Look-away reminders to dim every screen after continuous screen time. The default is every 20 minutes for 20 seconds. Choose every 20, 30, 45 or 60 minutes and a break of 20 seconds, 1, 2 or 5 minutes. Reminders start off and stay on this device; they never sync. Media playback counts as screen time, including full-screen video. Three minutes away restarts the interval. Skip restarts it too. Lock and sleep dismiss a break; a short pause keeps an interval already counting, and three minutes paused restarts it.
+
+| Platform | Escape | Fade | Display coverage |
+|---|---|---|---|
+| macOS | Yes | Yes | All Spaces, including full-screen apps |
+| KDE, Sway, Hyprland with layer-shell | Layer-shell v4 or later | No | Sway and Hyprland bars may stay undimmed |
+| GNOME Wayland | No, use Skip | No | Requires XWayland for clickable overlays |
+| X11 | No, use Skip | No | Full display |
+
+Only displays connected at launch are covered. Restart Dwell after adding a monitor. Linux sends a desktop notification if the overlay cannot appear. Demo and headless runs do not start reminders.
+
 ## Data and permissions
 
 `DWELL_DB` selects another database on both platforms, including release builds. Without it, macOS uses `~/Library/Application Support/Dwell/dwell.db`; Linux uses `$XDG_DATA_HOME/dwell/dwell.db`, with `~/.local/share` as the fallback. The default data folder is created and reset to mode `0700` on startup. Failure to make it private is a startup error. An override leaves its parent folder alone. The core keeps database files and sidecars at `0600` because they contain the sync code.

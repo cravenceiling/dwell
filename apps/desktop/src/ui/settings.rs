@@ -4,10 +4,10 @@ use crate::platform::{self, Pref};
 use crate::sync::{self, LastSync, SyncView, Trigger};
 use crate::ui::dash::{Dash, Overlay};
 use crate::ui::font;
-use dwell_core::SyncConfig;
+use dwell_core::{BreakReminder, SyncConfig};
 use jiff::{Timestamp, tz::TimeZone};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Loader, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, Loader, Select, SelectAppearance, Switch, TextInput};
 use std::time::{Duration, Instant};
 
 pub struct Prefs {
@@ -25,6 +25,9 @@ pub struct Prefs {
     /// A login item change is in flight; the switch waits so results can't land out of order.
     pub autostart_busy: bool,
     pub safari: Option<bool>,
+    pub breaks: Option<BreakReminder>,
+    pub breaks_busy: bool,
+    pub breaks_picking: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +39,9 @@ pub struct Autostart {
 impl Prefs {
     pub fn new() -> Prefs {
         Prefs {
+            breaks: None,
+            breaks_busy: false,
+            breaks_picking: None,
             config: None,
             server: TextEdit::new(""),
             join: None,
@@ -93,15 +99,23 @@ pub fn load(d: &mut Dash, tx: &mut Tx) {
             .store
             .sync_config()
             .map_err(|e| crate::format::error("load sync settings", &e));
+        let config = config.and_then(|config| {
+            shared
+                .store
+                .break_reminder()
+                .map(|breaks| (config, breaks))
+                .map_err(|e| crate::format::error("load break reminders", &e))
+        });
         (config, platform::autostart())
     };
-    let loaded = |d: &mut Dash,
-                  (config, autostart): (Result<Option<SyncConfig>, String>, Option<bool>),
-                  _: &mut Tx| {
+    let loaded = |d: &mut Dash, (config, autostart), _: &mut Tx| {
+        let autostart: Option<bool> = autostart;
+        let config: Result<(Option<SyncConfig>, BreakReminder), String> = config;
         d.settings.working = false;
         d.settings.autostart = autostart.map(|on| Autostart { on, note: None });
         match config {
-            Ok(config) => {
+            Ok((config, breaks)) => {
+                d.settings.breaks = Some(breaks);
                 d.settings.error = None;
                 d.shared.sync.lock().unwrap().configured = config.is_some();
                 d.settings.sync = d.shared.sync.lock().unwrap().view();
@@ -117,6 +131,41 @@ pub fn load(d: &mut Dash, tx: &mut Tx) {
         // No windows (tests): load in place.
         None => {
             loaded(d, read(), tx);
+        }
+    }
+}
+
+fn save_breaks(d: &mut Dash, config: BreakReminder, tx: &mut Tx) {
+    if d.settings.breaks_busy {
+        return;
+    }
+    d.settings.breaks_busy = true;
+    d.settings.breaks_picking = None;
+    let shared = d.shared.clone();
+    let save = move || {
+        shared
+            .store
+            .set_break_reminder(config)
+            .map_err(|e| crate::format::error("save break reminders", &e))
+    };
+    let saved = move |d: &mut Dash, result: Result<(), String>, _: &mut Tx| {
+        d.settings.breaks_busy = false;
+        match result {
+            Ok(()) => {
+                d.settings.breaks = Some(config);
+                d.settings.error = None;
+                let mut breaks = d.shared.breaks.lock().unwrap();
+                d.shared
+                    .break_action(breaks.configure(config, crate::app::now_ms()));
+            }
+            Err(error) => d.settings.error = Some(error),
+        }
+        true
+    };
+    match d.shared.ui.get() {
+        Some(ui) => crate::jobs::spawn(ui.dash.clone(), save, saved),
+        None => {
+            saved(d, save(), tx);
         }
     }
 }
@@ -341,8 +390,8 @@ fn last_sync(p: &Prefs, k: &Kit, tz: &TimeZone) -> El {
     content
 }
 
-/// Keeps the skeleton signature and modal frame. The dashboard mounts this at its root.
-pub fn view(d: &Dash, k: &Kit) -> El {
+/// Popups mount above the modal so its scroll area cannot clip the preset menus.
+pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
     let secondary = crate::palette::secondary_ink(k.dark).lch();
     let mut settings_kit = k.clone();
     // The kit's page-muted ink falls below 4.5:1 on the raised light settings card.
@@ -603,11 +652,9 @@ pub fn view(d: &Dash, k: &Kit) -> El {
                 .w_full(),
         );
     }
-    if p.autostart.is_some() || p.safari.is_some() {
-        form = form
-            .child(el().w_full().h(1.0).fill(k.c.border_weak))
-            .child(text("General").font(font::TITLE).color(k.c.text_base));
-    }
+    form = form
+        .child(el().w_full().h(1.0).fill(k.c.border_weak))
+        .child(text("General").font(font::TITLE).color(k.c.text_base));
     if let Some(auto) = &p.autostart {
         form = form.child(
             row()
@@ -649,6 +696,95 @@ pub fn view(d: &Dash, k: &Kit) -> El {
                 .on_toggle(|d: &mut Dash| { if let Some(on) = &mut d.settings.safari {
                     *on = !*on; platform::write_pref(Pref::RecordSafariSites, *on);
                 }}).build(k).key("safari")));
+    }
+    if let Some(config) = p.breaks {
+        form = form.child(row().w_full().center_y().gap(16.0)
+            .child(col().grow(1.0).min_w(0.0).gap(4.0)
+                .child(text("Look-away reminders").font(font::BODY).color(k.c.text_base))
+                .child(text("Dims every screen for a short break after continuous screen time. Esc or Skip ends it early.")
+                    .font(font::BODY).color(k.c.text_muted).wrap().w_full()))
+            .child(Switch::new(config.enabled).label("Look-away reminders").hide_label()
+                .disabled(p.breaks_busy).on_toggle_tx(|d: &mut Dash, tx| {
+                    if let Some(config) = d.settings.breaks { save_breaks(d, BreakReminder { enabled: !config.enabled, ..config }, tx); }
+                }).build(k).key("break-reminder")));
+        if config.enabled {
+            let mut choices = row().w_full().gap(14.0);
+            for (every, key, label, presets) in [
+                (
+                    true,
+                    "break-every",
+                    "Every",
+                    [
+                        ("20 min", 1_200_000),
+                        ("30 min", 1_800_000),
+                        ("45 min", 2_700_000),
+                        ("60 min", 3_600_000),
+                    ],
+                ),
+                (
+                    false,
+                    "break-duration",
+                    "Break",
+                    [
+                        ("20 s", 20_000),
+                        ("1 min", 60_000),
+                        ("2 min", 120_000),
+                        ("5 min", 300_000),
+                    ],
+                ),
+            ] {
+                let labels = presets.map(|(label, _)| label);
+                let current = presets
+                    .iter()
+                    .find(|(_, ms)| {
+                        *ms == if every {
+                            config.every_ms
+                        } else {
+                            config.break_ms
+                        }
+                    })
+                    .map(|(label, _)| *label);
+                choices = choices.child(
+                    col()
+                        .gap(7.0)
+                        .child(text(label).font(font::LABEL).color(k.c.text_base))
+                        .child(
+                            Select::new(key, &labels)
+                                .label(label)
+                                .current(current)
+                                .appearance(SelectAppearance::Field)
+                                .width(220.0)
+                                .placement(rune_kit::Placement::BottomStart)
+                                .disabled(p.breaks_busy)
+                                .open(p.breaks_picking == Some(every))
+                                .on_toggle(move |d: &mut Dash| {
+                                    d.settings.breaks_picking =
+                                        if d.settings.breaks_picking == Some(every) {
+                                            None
+                                        } else {
+                                            Some(every)
+                                        }
+                                })
+                                .on_close(|d: &mut Dash| d.settings.breaks_picking = None)
+                                .on_choose(move |d: &mut Dash, label, tx| {
+                                    if let Some((_, ms)) =
+                                        presets.iter().find(|(name, _)| *name == label)
+                                        && let Some(mut config) = d.settings.breaks
+                                    {
+                                        if every {
+                                            config.every_ms = *ms;
+                                        } else {
+                                            config.break_ms = *ms;
+                                        }
+                                        save_breaks(d, config, tx);
+                                    }
+                                })
+                                .build(k, popups),
+                        ),
+                );
+            }
+            form = form.child(choices);
+        }
     }
     let card = col()
         .key("settings")

@@ -18,6 +18,7 @@ fn open(s: &mut Dash) {
     s.settings.autostart = None;
     s.settings.safari = None;
     s.settings.config = Some(None);
+    s.settings.breaks = Some(Default::default());
     s.settings.server = TextEdit::new("https://sync.example.com");
 }
 
@@ -80,6 +81,14 @@ pub fn skipped(s: &mut Dash) {
         report.skipped_batches = 1;
     }
 }
+pub fn breaks(s: &mut Dash) {
+    off(s);
+    s.settings.breaks = Some(dwell_core::BreakReminder {
+        enabled: true,
+        ..Default::default()
+    });
+}
+
 pub fn general_mac(s: &mut Dash) {
     on(s);
     s.settings.autostart = Some(Autostart {

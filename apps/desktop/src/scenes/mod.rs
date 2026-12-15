@@ -30,6 +30,7 @@ pub const DASH: Scenes<Dash> = &[
     ("week-empty", dash::week_empty),
     ("goals", dash::goals),
     ("goals-empty", dash::goals_empty),
+    ("settings-breaks", settings::breaks),
     ("settings-off", settings::off),
     ("settings-off-invalid", settings::off_invalid),
     ("settings-joining", settings::joining),

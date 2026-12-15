@@ -1,4 +1,5 @@
 mod app;
+mod breaks;
 mod colors;
 mod day;
 mod demo;

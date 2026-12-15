@@ -4,6 +4,7 @@ use super::{
     presence::{self, LastSeen},
     recorder::Recorder,
 };
+use crate::platform::{OnSeen, Seen};
 use block2::RcBlock;
 use dwell_core::{Dwell, DwellError};
 use objc2::Message;
@@ -55,7 +56,11 @@ impl Tracking {
         }
     }
 }
-pub fn start(core: Arc<Dwell>, on_fatal: Box<dyn FnOnce(String) + Send>) -> Tracking {
+pub fn start(
+    core: Arc<Dwell>,
+    on_fatal: Box<dyn FnOnce(String) + Send>,
+    on_seen: OnSeen,
+) -> Tracking {
     let (events, receive) = mpsc::channel();
     let (finished, done) = mpsc::channel();
     let answers = events.clone();
@@ -74,6 +79,7 @@ pub fn start(core: Arc<Dwell>, on_fatal: Box<dyn FnOnce(String) + Send>) -> Trac
                 (
                     Collector {
                         core,
+                        on_seen,
                         recorder,
                         hidden: HashSet::new(),
                         last_seen: LastSeen::default(),
@@ -95,6 +101,7 @@ pub fn start(core: Arc<Dwell>, on_fatal: Box<dyn FnOnce(String) + Send>) -> Trac
                     }
                     Event::Hide(reason) => {
                         collector.0.hidden.insert(reason);
+                        (collector.0.on_seen)(super::now_ms(), Seen::Paused);
                         collector.0.flush();
                     }
                     Event::Show(reason) => {
@@ -122,12 +129,31 @@ pub fn start(core: Arc<Dwell>, on_fatal: Box<dyn FnOnce(String) + Send>) -> Trac
     }
 }
 struct Collector {
+    on_seen: OnSeen,
     core: Arc<Dwell>,
     recorder: Recorder,
     hidden: HashSet<Hidden>,
     last_seen: LastSeen,
 }
 impl Collector {
+    fn observe(&mut self, now: i64, last_input: i64, holds: impl FnOnce() -> bool) -> Option<i64> {
+        let away = if self.hidden.is_empty() {
+            self.last_seen.away_since(now, last_input, holds)
+        } else {
+            None
+        };
+        (self.on_seen)(
+            now,
+            if !self.hidden.is_empty() {
+                Seen::Paused
+            } else if away.is_some() {
+                Seen::Away
+            } else {
+                Seen::Present
+            },
+        );
+        away
+    }
     fn flush(&self) {
         log("flush", self.core.flush(super::now_ms()));
     }
@@ -141,17 +167,15 @@ impl Collector {
                 }
             }
         }
+        let now = super::now_ms();
+        let away = self.observe(now, presence::last_input_ms(now), || {
+            front::current().is_some_and(|front| {
+                presence::holds_display_awake(front.pid, &presence::current_assertions())
+            })
+        });
         if !self.hidden.is_empty() {
             return;
         }
-        let now = super::now_ms();
-        let away = self
-            .last_seen
-            .away_since(now, presence::last_input_ms(now), || {
-                front::current().is_some_and(|front| {
-                    presence::holds_display_awake(front.pid, &presence::current_assertions())
-                })
-            });
         log(
             "heartbeat",
             if let Some(away) = away {
@@ -264,5 +288,39 @@ impl Drop for Observers {
                 center.removeObserver(AsRef::<objc2::runtime::AnyObject>::as_ref(&**token));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{Fake, Scratch};
+    use super::*;
+
+    #[test]
+    fn presence_matches_tracking_idle_media_and_pause() {
+        let scratch = Scratch::new();
+        let (_, pages) = Fake::new();
+        let (send, received) = mpsc::channel();
+        let mut collector = Collector {
+            core: scratch.core(),
+            recorder: Recorder::new(scratch.core(), pages),
+            hidden: HashSet::new(),
+            last_seen: LastSeen::default(),
+            on_seen: Box::new(move |now, seen| send.send((now, seen)).unwrap()),
+        };
+        collector.observe(0, 0, || false);
+        collector.observe(180_001, 0, || false);
+        collector.observe(300_000, 0, || true);
+        collector.hidden.insert(Hidden::Locked);
+        collector.observe(300_001, 0, || false);
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [
+                (0, Seen::Present),
+                (180_001, Seen::Away),
+                (300_000, Seen::Present),
+                (300_001, Seen::Paused),
+            ]
+        );
     }
 }

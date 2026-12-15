@@ -179,7 +179,11 @@ pub fn view(s: &Dash, cx: &mut Cx<Dash>) -> El {
     match s.overlay {
         Overlay::About => overlays.push(modal("about", about(&page), &page)),
         Overlay::Onboarding => overlays.push(modal("onboarding", onboarding(&page), &page)),
-        Overlay::Settings => overlays.push(settings::view(s, k)),
+        Overlay::Settings => {
+            let mut popups = Vec::new();
+            overlays.push(settings::view(s, k, &mut popups));
+            overlays.extend(popups);
+        }
         Overlay::Goals => goals::view(s, &page, k, &mut overlays),
         Overlay::None | Overlay::Menu => {}
     }
@@ -799,6 +803,11 @@ fn onboarding(page: &Page) -> El {
             format!("The system asks once per browser the first time you use Chrome or another Chromium browser on this {noun}. Safari sites are off until you turn them on in Settings. Firefox needs the Dwell extension."),
             258.0,
         ))
+        .children(cfg!(target_os = "macos").then(|| step(
+            "Breaks",
+            "Turn on look-away reminders in Settings: every 20 minutes Dwell dims your screens for 20 seconds so your eyes can rest.".into(),
+            150.0,
+        )))
         .child(step(
             "Sync",
             "End-to-end encrypted. Set it up later from Settings in the dashboard.".into(),

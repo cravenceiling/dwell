@@ -1,5 +1,6 @@
 mod autostart;
 mod collector;
+pub use collector::Kind;
 mod dbus;
 mod desktop;
 mod idle;
@@ -10,7 +11,7 @@ mod session;
 mod tracker;
 mod tray;
 
-use super::{OnFatal, Pref};
+use super::{OnFatal, OnSeen, Pref};
 pub use autostart::{autostart, set_autostart};
 use dwell_core::Dwell;
 pub use instance::{InstanceGuard, claim_instance};
@@ -213,8 +214,8 @@ pub fn device_name() -> String {
 
 pub struct Tracking(tracker::Tracker);
 
-pub fn start_tracking(core: Arc<Dwell>, on_fatal: OnFatal) -> Tracking {
-    let (tracker, started) = tracker::Tracker::spawn(core);
+pub fn start_tracking(core: Arc<Dwell>, on_fatal: OnFatal, on_seen: OnSeen) -> Tracking {
+    let (tracker, started) = tracker::Tracker::spawn(core, on_seen);
     std::thread::spawn(move || match started.recv() {
         Ok(Err(error)) => on_fatal(error),
         Err(_) => on_fatal("The tracking thread stopped before collection could start.".into()),

@@ -12,6 +12,8 @@ pub trait Store: Send + Sync {
     fn sync_config(&self) -> Result<Option<SyncConfig>, DwellError>;
     fn set_sync_config(&self, config: Option<SyncConfig>) -> Result<(), DwellError>;
     fn sync_now(&self) -> Result<SyncReport, DwellError>;
+    fn break_reminder(&self) -> Result<dwell_core::BreakReminder, DwellError>;
+    fn set_break_reminder(&self, config: dwell_core::BreakReminder) -> Result<(), DwellError>;
     fn goals(&self) -> Result<Vec<Goal>, DwellError>;
     fn set_goals(&self, goals: Vec<Goal>) -> Result<(), DwellError>;
 }
@@ -34,6 +36,12 @@ impl Store for Dwell {
     }
     fn sync_now(&self) -> Result<SyncReport, DwellError> {
         Dwell::sync_now(self)
+    }
+    fn break_reminder(&self) -> Result<dwell_core::BreakReminder, DwellError> {
+        Dwell::break_reminder(self)
+    }
+    fn set_break_reminder(&self, config: dwell_core::BreakReminder) -> Result<(), DwellError> {
+        Dwell::set_break_reminder(self, config)
     }
     fn goals(&self) -> Result<Vec<Goal>, DwellError> {
         Dwell::goals(self)
@@ -71,6 +79,14 @@ impl Store for Demo {
             skipped_batches: 0,
             finished_at_ms: now_ms(),
         })
+    }
+    fn break_reminder(&self) -> Result<dwell_core::BreakReminder, DwellError> {
+        Ok(*self.breaks.lock().unwrap())
+    }
+    fn set_break_reminder(&self, config: dwell_core::BreakReminder) -> Result<(), DwellError> {
+        config.check()?;
+        *self.breaks.lock().unwrap() = config;
+        Ok(())
     }
     fn goals(&self) -> Result<Vec<Goal>, DwellError> {
         Ok(self.goals.lock().unwrap().clone())

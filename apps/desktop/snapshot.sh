@@ -41,3 +41,7 @@ for window in dash panel fatal; do
 done
 "$dwell" --demo --scene day --theme light --snap "$shots/dashboard-light-demo.png"
 "$dwell" --demo --scene day --theme dark --size 720x560 --snap "$shots/dashboard-small-demo.png"
+
+"$dwell" --demo --window look-away --theme dark --snap "$shots/look-away-demo.png"
+"$dwell" --demo --window look-away --theme light --snap "$shots/look-away-light-demo.png"
+"$dwell" --demo --scene settings-breaks --theme light --snap "$shots/settings-breaks-light-demo.png"

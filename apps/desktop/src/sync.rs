@@ -245,6 +245,15 @@ mod tests {
                 finished_at_ms: 0,
             })
         }
+        fn break_reminder(&self) -> Result<dwell_core::BreakReminder, dwell_core::DwellError> {
+            Ok(Default::default())
+        }
+        fn set_break_reminder(
+            &self,
+            config: dwell_core::BreakReminder,
+        ) -> Result<(), dwell_core::DwellError> {
+            config.check()
+        }
         fn goals(&self) -> Result<Vec<Goal>, DwellError> {
             Ok(vec![])
         }
@@ -259,6 +268,7 @@ mod tests {
             tz: jiff::tz::TimeZone::UTC,
             icons: icons::Seeds::default(),
             sync: Mutex::default(),
+            breaks: Mutex::default(),
             ui: OnceLock::new(),
         })
     }

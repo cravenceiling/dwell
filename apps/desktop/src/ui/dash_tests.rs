@@ -26,6 +26,7 @@ fn shared() -> Arc<Shared> {
         tz: new_york(),
         icons: Default::default(),
         sync: Mutex::default(),
+        breaks: Mutex::default(),
         ui: OnceLock::new(),
     })
 }
@@ -490,6 +491,7 @@ fn configured_runtime() -> Runtime<Dash> {
         tz: new_york(),
         icons: Default::default(),
         sync: Mutex::default(),
+        breaks: Mutex::default(),
         ui: OnceLock::new(),
     });
     let mut dash = Dash::new(shared, date(2026, 10, 28));
@@ -782,6 +784,15 @@ impl crate::store::Store for RejectGoals {
     }
     fn sync_now(&self) -> Result<dwell_core::SyncReport, dwell_core::DwellError> {
         self.0.sync_now()
+    }
+    fn break_reminder(&self) -> Result<dwell_core::BreakReminder, dwell_core::DwellError> {
+        self.0.break_reminder()
+    }
+    fn set_break_reminder(
+        &self,
+        config: dwell_core::BreakReminder,
+    ) -> Result<(), dwell_core::DwellError> {
+        self.0.set_break_reminder(config)
     }
     fn goals(&self) -> Result<Vec<Goal>, dwell_core::DwellError> {
         self.0.goals()
@@ -1084,6 +1095,7 @@ fn a_week_rollover_shows_loading_until_the_new_report_arrives() {
             .shared
             .ui
             .set(Handles {
+                look_away: OnceLock::new(),
                 dash: dash_app.handle(),
                 panel: panel_app.handle(),
                 fatal: fatal_app.handle(),

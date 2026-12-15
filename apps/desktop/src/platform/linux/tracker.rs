@@ -5,6 +5,7 @@ use crate::platform::linux::desktop::Entries;
 use crate::platform::linux::idle::{self, Idle};
 use crate::platform::linux::media::{Presence, Snapshot, State};
 use crate::platform::linux::session;
+use crate::platform::{OnSeen, Seen};
 use dwell_core::{Activity, Dwell};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -33,7 +34,7 @@ pub struct Tracker {
 
 impl Tracker {
     /// The receiver gets one message once the collector has started, or the reason it did not.
-    pub fn spawn(dwell: Arc<Dwell>) -> (Tracker, Receiver<Result<(), String>>) {
+    pub fn spawn(dwell: Arc<Dwell>, on_seen: OnSeen) -> (Tracker, Receiver<Result<(), String>>) {
         let (events, rx) = mpsc::channel();
         let (started, started_rx) = mpsc::channel();
         session::watch(events.clone());
@@ -48,7 +49,7 @@ impl Tracker {
                     collector.as_ref().map(|(kind, _)| *kind),
                     Duration::from_millis(away_after_ms),
                 );
-                let feed = Feed::new(dwell, away_after_ms);
+                let feed = Feed::new(dwell, away_after_ms, on_seen);
                 track(
                     rx,
                     feed,
@@ -121,6 +122,7 @@ fn track(
 /// Turns what the tracker sees on each poll into heartbeats, and into `away_since` once the
 /// user has been idle for `away_after_ms` with nothing keeping them present.
 struct Feed {
+    on_seen: OnSeen,
     dwell: Arc<Dwell>,
     entries: Entries,
     away_after_ms: u64,
@@ -132,8 +134,9 @@ struct Feed {
 }
 
 impl Feed {
-    fn new(dwell: Arc<Dwell>, away_after_ms: u64) -> Feed {
+    fn new(dwell: Arc<Dwell>, away_after_ms: u64, on_seen: OnSeen) -> Feed {
         Feed {
+            on_seen,
             dwell,
             entries: Entries::new(),
             away_after_ms,
@@ -162,6 +165,7 @@ impl Feed {
         }
         let kept_present = self.present_at.is_some_and(|at| now <= at + PRESENT_TTL_MS);
         if let Some(idle_ms) = idle_ms.filter(|ms| *ms >= self.away_after_ms && !kept_present) {
+            (self.on_seen)(now, Seen::Away);
             if !self.away {
                 // The user left at their last input, or when a video they watched ended.
                 let left = (now - idle_ms as i64).max(self.present_at.unwrap_or(i64::MIN));
@@ -171,6 +175,7 @@ impl Feed {
             }
             return;
         }
+        (self.on_seen)(now, Seen::Present);
         self.away = false;
         let due = match &self.last {
             None => true,
@@ -190,6 +195,7 @@ impl Feed {
 
     /// Closes the open span, for sleep, lock and quit.
     fn pause(&mut self, now: i64) {
+        (self.on_seen)(now, Seen::Paused);
         if self.last.take().is_some() {
             log(self.dwell.flush(now));
         }
@@ -269,7 +275,11 @@ mod tests {
             Platform::Linux,
         )
         .unwrap();
-        (dir, dwell.clone(), Feed::new(dwell, AWAY_AFTER_MS))
+        (
+            dir,
+            dwell.clone(),
+            Feed::new(dwell, AWAY_AFTER_MS, Box::new(|_, _| {})),
+        )
     }
 
     /// The snapshot the presence thread would have published by second `s`, checking every 5 s
@@ -299,6 +309,34 @@ mod tests {
             .collect();
         spans.sort();
         spans
+    }
+
+    #[test]
+    fn publishes_idle_media_and_pause() {
+        let (_dir, _, mut feed) = feed();
+        let (send, receive) = mpsc::channel();
+        feed.on_seen = Box::new(move |now, seen| send.send((now, seen)).unwrap());
+        feed.poll(0, window("editor"), Some(0), None);
+        feed.poll(180_001, window("editor"), Some(180_001), None);
+        feed.poll(
+            300_000,
+            window("video"),
+            Some(300_000),
+            Some(Snapshot {
+                state: State::Present,
+                observed_at_ms: 300_000,
+            }),
+        );
+        feed.pause(300_001);
+        assert_eq!(
+            receive.try_iter().collect::<Vec<_>>(),
+            [
+                (0, Seen::Present),
+                (180_001, Seen::Away),
+                (300_000, Seen::Present),
+                (300_001, Seen::Paused),
+            ]
+        );
     }
 
     #[test]

@@ -296,6 +296,7 @@ mod tests {
             tz,
             icons: icons::Seeds::default(),
             sync: Mutex::default(),
+            breaks: Mutex::default(),
             ui: OnceLock::new(),
         };
         let summary = summary(&shared, jiff::civil::date(2026, 10, 28)).unwrap();
@@ -320,6 +321,7 @@ mod tests {
                 tz: jiff::tz::TimeZone::UTC,
                 icons: icons::Seeds::default(),
                 sync: Mutex::default(),
+                breaks: Mutex::default(),
                 ui: OnceLock::new(),
             });
             let mut panel = Panel::new(shared);

@@ -93,6 +93,12 @@ A goal is a daily limit on total screen time (`wall_ms`), one canonical app incl
 
 The Week lists and the goals editor show each app's own icon, found on the computer by the same worker that samples its colour. Sites, phone apps and apps not installed get their first letter on their colour. Favicons are not fetched, because every lookup would send a visited domain to a server. Demo data shows letters only, so screenshots don't depend on the apps installed.
 
+## Break reminders
+
+Desktop look-away reminders are off by default. Settings offers intervals of 20, 30, 45 or 60 minutes and breaks of 20 seconds, 1, 2 or 5 minutes. The local `meta` key `break_reminder` stores the preference; it never syncs. The reminder uses the collector's presence signal, including media playback. Three minutes away restarts the interval. Lock, sleep, display sleep and user switching pause it; a pause of three minutes restarts it. Missing collector signals for 30 seconds count as a pause from the last signal. A break dims every display known at launch and shows a countdown. Skip or Escape restarts the full interval. A pause during a break dismisses it and starts a new interval on return. Demo and headless runs never show native reminders.
+
+Rune owns one full-screen overlay per launch-time display. Hidden overlays release their GPU resources. macOS fades in and out and joins full-screen Spaces. Linux uses layer-shell where available, with a clickable XWayland fallback on GNOME. Escape is unavailable on GNOME and X11, fades are macOS only, and Sway and Hyprland bars may remain undimmed. Displays connected after launch need an app restart. If an overlay is unavailable on Linux, a desktop notification asks the user to look away.
+
 ## Sync
 
 - One random 32-byte **sync secret** per account, shown to the user as a sync code. Joining a device means pasting the code.

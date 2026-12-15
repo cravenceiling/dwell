@@ -7,7 +7,7 @@ mod quit;
 mod recorder;
 pub mod status_item;
 
-use super::{Instance, OnActivate, OnFatal, Pref};
+use super::{Instance, OnActivate, OnFatal, OnSeen, Pref};
 use dwell_core::{Dwell, Platform};
 use objc2::{AnyThread, rc::autoreleasepool};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
@@ -201,8 +201,8 @@ pub fn device_name() -> String {
             .map_or_else(|| "Mac".into(), |name| name.to_string())
     })
 }
-pub fn start_tracking(core: Arc<Dwell>, on_fatal: OnFatal) -> Tracking {
-    collector::start(core, on_fatal)
+pub fn start_tracking(core: Arc<Dwell>, on_fatal: OnFatal, on_seen: OnSeen) -> Tracking {
+    collector::start(core, on_fatal, on_seen)
 }
 pub fn icon_path(_app_key: &str, app_ids: &[String]) -> Option<PathBuf> {
     autoreleasepool(|_| {

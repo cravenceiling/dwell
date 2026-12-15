@@ -6,6 +6,7 @@ pub mod dash_view;
 pub mod details;
 pub mod fatal;
 pub mod goals;
+pub mod look_away;
 pub mod panel;
 pub mod settings;
 pub mod strip;

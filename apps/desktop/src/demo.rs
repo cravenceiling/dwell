@@ -15,6 +15,7 @@ use jiff::{
 use std::sync::Mutex;
 
 pub struct Demo {
+    pub breaks: Mutex<dwell_core::BreakReminder>,
     pub sync: Mutex<Option<SyncConfig>>,
     pub goals: Mutex<Vec<Goal>>,
     tz: TimeZone,
@@ -139,6 +140,7 @@ impl Demo {
     }
     pub fn with_timezone(tz: TimeZone) -> Self {
         Self {
+            breaks: Mutex::default(),
             sync: Mutex::new(None),
             goals: Mutex::new(vec![
                 Goal {
