@@ -21,7 +21,10 @@ data class SyncState(
     val peers: List<PeerInfo> = emptyList(),
 )
 
-class SyncViewModel(app: Application) : AndroidViewModel(app) {
+class SyncViewModel @JvmOverloads constructor(
+    app: Application,
+    private val nearbyDevices: () -> List<PeerInfo> = { app.dwellApp.dwell.nearbyDevices() },
+) : AndroidViewModel(app) {
     private val dwell get() = getApplication<Application>().dwellApp.dwell
     private val _state = MutableStateFlow(SyncState(history = SyncLog.history(app)))
     val state: StateFlow<SyncState> = _state
@@ -36,7 +39,7 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun join(code: String) = perform {
-        dwell.setSyncConfig(SyncConfig(null, joinCode(code)))
+        dwell.setSyncConfig(SyncConfig(null, dwell.checkSyncCode(joinCode(code))))
         syncNow()
     }
 
@@ -45,8 +48,7 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
     fun turnOff() = perform { dwell.setSyncConfig(null) }
 
     fun relay(serverUrl: String) = perform {
-        val config = dwell.syncConfig() ?: return@perform
-        dwell.setSyncConfig(config.copy(serverUrl = serverUrl.trim().takeIf { it.isNotEmpty() }))
+        dwell.setRelayUrl(serverUrl.trim().takeIf { it.isNotEmpty() })
     }
 
     suspend fun refreshPeers() {
@@ -68,12 +70,14 @@ class SyncViewModel(app: Application) : AndroidViewModel(app) {
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     block()
-                    dwell.syncConfig() to dwell.nearbyDevices()
+                    dwell.syncConfig()
                 }
             }
+            val peers = withContext(Dispatchers.IO) { runCatching { nearbyDevices() }.getOrNull() }
+            if (outcome.isSuccess) app.dwellApp.updateHosting()
             _state.update { state ->
                 outcome.fold(
-                    onSuccess = { state.copy(config = it.first, peers = it.second, history = SyncLog.history(app), busy = false) },
+                    onSuccess = { state.copy(config = it, peers = peers ?: state.peers, history = SyncLog.history(app), busy = false) },
                     onFailure = { state.copy(busy = false, error = describe(it)) },
                 )
             }
@@ -85,10 +89,13 @@ fun joinCode(input: String): String {
     val value = input.trim()
     if (!value.contains("://")) return value
     val uri = value.toUri()
-    require(uri.scheme == "dwell" && uri.host == "join" && uri.getQueryParameter("v") == "1") {
+    require(
+        uri.scheme == "dwell" && uri.host == "join" && uri.path.orEmpty().isEmpty() && uri.fragment == null &&
+            uri.getQueryParameters("v") == listOf("1") && uri.getQueryParameters("code").size == 1,
+    ) {
         "That isn't a Dwell join link."
     }
-    return requireNotNull(uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }) {
+    return requireNotNull(uri.getQueryParameter("code")?.trim()?.takeIf { it.isNotBlank() }) {
         "The join link has no sync code."
     }
 }

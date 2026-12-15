@@ -41,7 +41,7 @@ class JoinCodeTest {
 
     @Test
     fun unrelatedAndUnsupportedLinksAreRejected() {
-        for (link in listOf("https://example.com/?code=foo", "dwell://join?v=2&code=foo", "dwell://join?v=1")) {
+        for (link in listOf("https://example.com/?code=foo", "dwell://join?v=2&code=foo", "dwell://join?v=1", "dwell://join?v=1&v=1&code=foo", "dwell://join?v=1&code=a&code=b", "dwell://join/?v=1&code=foo", "dwell://join/other?v=1&code=foo", "dwell://join?v=1&code=foo#fragment", "dwell://join?code=foo")) {
             assertThrows(IllegalArgumentException::class.java) { joinCode(link) }
         }
     }

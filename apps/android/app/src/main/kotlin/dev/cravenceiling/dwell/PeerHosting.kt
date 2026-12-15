@@ -16,10 +16,15 @@ class PeerHosting(
     private val acquire: () -> Closeable,
     private val startPeers: () -> Unit,
     private val stopPeers: () -> Unit,
+    private val configured: () -> Boolean,
 ) {
     private var lock: Closeable? = null
 
     fun start() {
+        if (!configured()) {
+            stop()
+            return
+        }
         if (lock != null) return
         val acquired = acquire()
         try {

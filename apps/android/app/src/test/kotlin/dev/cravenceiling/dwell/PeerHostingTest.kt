@@ -17,11 +17,29 @@ import org.robolectric.annotation.Config
 @Config(application = Application::class)
 class PeerHostingTest {
     @Test
+    fun syncOffDoesNotAcquireAndEnablingWhileOpenStartsHosting() {
+        val events = mutableListOf<String>()
+        var configured = false
+        val hosting = PeerHosting(
+            { events += "acquire"; Closeable { events += "release" } },
+            { events += "start" }, { events += "stop" }, { configured },
+        )
+        hosting.start()
+        assertEquals(listOf("stop"), events)
+        configured = true
+        hosting.start()
+        assertEquals(listOf("stop", "acquire", "start"), events)
+        configured = false
+        hosting.start()
+        assertEquals(listOf("stop", "acquire", "start", "stop", "release"), events)
+    }
+
+    @Test
     fun hostsUnconditionallyAndReleasesAfterStop() {
         val events = mutableListOf<String>()
         val hosting = PeerHosting(
             { events += "acquire"; Closeable { events += "release" } },
-            { events += "start" }, { events += "stop" },
+            { events += "start" }, { events += "stop" }, { true },
         )
         hosting.start()
         hosting.start()
@@ -38,7 +56,7 @@ class PeerHostingTest {
         val events = mutableListOf<String>()
         val hosting = PeerHosting(
             { Closeable { events += "release" } },
-            { error("start failed") }, { events += "stop" },
+            { error("start failed") }, { events += "stop" }, { true },
         )
         assertThrows(IllegalStateException::class.java) { hosting.start() }
         assertEquals(listOf("stop", "release"), events)
@@ -47,7 +65,7 @@ class PeerHostingTest {
     @Test
     fun failedStopStillReleasesTheLock() {
         var released = false
-        val hosting = PeerHosting({ Closeable { released = true } }, {}, { error("stop failed") })
+        val hosting = PeerHosting({ Closeable { released = true } }, {}, { error("stop failed") }, { true })
         hosting.start()
         assertThrows(IllegalStateException::class.java) { hosting.stop() }
         assertEquals(true, released)

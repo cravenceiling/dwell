@@ -18,7 +18,8 @@ import uniffi.dwell_core.Platform
 
 class DwellApp : Application() {
     private val peersScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
-    private val hosting = PeerHosting({ multicastLock(this) }, { dwell.startPeers(true) }, { dwell.stopPeers() })
+    private val hosting = PeerHosting({ multicastLock(this) }, { dwell.startPeers(true) }, { dwell.stopPeers() }, { dwell.syncConfig() != null })
+    private var foreground = false
     /** Opened on first use, off the main thread. A failed open throws [CantOpenData] and is retried on the next access. */
     val dwell: Dwell by lazy {
         try {
@@ -38,9 +39,10 @@ class DwellApp : Application() {
         })
     }
 
-    private fun updateHosting(open: Boolean) {
+    fun updateHosting(open: Boolean? = null) {
         peersScope.launch {
-            runCatching { if (open) hosting.start() else hosting.stop() }
+            if (open != null) foreground = open
+            runCatching { if (foreground) hosting.start() else hosting.stop() }
                 .onFailure { Log.w("Dwell", "Peer hosting: ${describe(it)}") }
         }
     }

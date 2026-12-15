@@ -73,11 +73,11 @@ object SyncLog {
                     putString("good_message", describe(report))
                     putString("good_lan", if (report.peers == 0uL) "No nearby devices synced" else "Synced with ${report.peers} nearby ${if (report.peers == 1uL) "device" else "devices"}")
                     putString("good_relay", when {
-                        report.relayError != null -> "Couldn't sync. Check the relay URL and server."
+                        report.relayError != null -> describe(report.relayError!!)
                         relayConfigured -> "Synced"
                         else -> "Not configured"
                     })
-                    putString("good_peers", JSONArray(report.peerErrors).toString())
+                    putString("good_peers", JSONArray(report.peerErrors.map { peerMessage(it) }).toString())
                     if (failedAt <= report.finishedAtMs) {
                         remove("failed_at")
                         remove("failed_message")
@@ -154,7 +154,13 @@ fun describe(e: Throwable): String = when (e) {
 
 private fun describeCore(e: DwellException): String = when (e) {
     is DwellException.Network -> "Couldn't reach the server. Check the address and your connection."
-    is DwellException.Server -> "The server refused the request (HTTP ${e.status})."
+    is DwellException.Server -> when (e.status.toInt()) {
+        in 300..399 -> "The server sent Dwell to another address. Enter the relay server's address directly."
+        401, 403 -> "The server didn't accept the sync code."
+        in 400..499 -> "The server turned down the request."
+        in 500..599 -> "The server had a problem. Try again later."
+        else -> "The server sent an answer Dwell doesn't understand."
+    }
     is DwellException.PeerRefused -> "A nearby device refused the sync code."
     is DwellException.Decrypt -> "Data on the server can't be read with this code. Is it the right code?"
     is DwellException.InvalidSyncCode -> "That isn't a valid sync code."
@@ -162,4 +168,10 @@ private fun describeCore(e: DwellException): String = when (e) {
     is DwellException.Storage -> "Couldn't read the local database: ${e.v1}"
     is DwellException.InvalidArgument -> "Dwell couldn't use that value. ${e.v1}"
     is DwellException.OldDatabase -> "Can't open the local data. See the main screen."
+}
+
+fun peerMessage(error: String): String = when {
+    error.startsWith("storage:") -> "Dwell couldn't save nearby device data. Try again."
+    error == "peer refused the sync code" -> "A nearby device uses a different sync code."
+    else -> "Couldn't finish syncing with a nearby device. Dwell will try again."
 }

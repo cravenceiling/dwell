@@ -1,5 +1,6 @@
 package dev.cravenceiling.dwell.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.os.Build
@@ -52,6 +53,8 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -61,6 +64,7 @@ import dev.cravenceiling.dwell.SyncHistory
 import dev.cravenceiling.dwell.SyncResult
 import dev.cravenceiling.dwell.SyncState
 import dev.cravenceiling.dwell.joinCode
+import dev.cravenceiling.dwell.describe
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlinx.coroutines.launch
@@ -72,12 +76,26 @@ class SyncActions(
     val syncNow: () -> Unit,
     val turnOff: () -> Unit,
     val relay: (serverUrl: String) -> Unit = {},
+    val checkCode: (String) -> String,
     val scanCode: (onCode: (String) -> Unit, onError: (String) -> Unit) -> Unit = { _, _ -> },
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncScreen(state: SyncState, actions: SyncActions) {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val controller = window?.let { WindowInsetsControllerCompat(it, view) }
+        val lightStatus = controller?.isAppearanceLightStatusBars
+        val lightNavigation = controller?.isAppearanceLightNavigationBars
+        controller?.isAppearanceLightStatusBars = false
+        controller?.isAppearanceLightNavigationBars = false
+        onDispose {
+            if (lightStatus != null) controller.isAppearanceLightStatusBars = lightStatus
+            if (lightNavigation != null) controller.isAppearanceLightNavigationBars = lightNavigation
+        }
+    }
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = Color(0xFFCC69FF), onPrimary = Color(0xFF240033),
@@ -122,9 +140,9 @@ private fun SetUp(state: SyncState, actions: SyncActions) {
     var pendingCode by rememberSaveable { mutableStateOf<String?>(null) }
     var joinError by rememberSaveable { mutableStateOf<String?>(null) }
     val confirm: (String) -> Unit = { input ->
-        runCatching { joinCode(input) }.fold(
+        runCatching { actions.checkCode(joinCode(input)) }.fold(
             onSuccess = { pendingCode = it; joinError = null },
-            onFailure = { joinError = it.message },
+            onFailure = { joinError = describe(it) },
         )
     }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {

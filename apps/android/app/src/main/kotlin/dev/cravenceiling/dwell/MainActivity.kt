@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
             SyncActions(
                 back = back, create = model::create, join = model::join, syncNow = model::sync,
                 turnOff = model::turnOff, relay = model::relay,
+                checkCode = { application.dwellApp.dwell.checkSyncCode(it) },
                 scanCode = { onCode, onError ->
                     val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
                     runCatching {
@@ -130,7 +131,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun DemoSync(back: () -> Unit) {
         val state = remember { demoSyncState() }
-        SyncScreen(state, SyncActions(back = back, create = {}, join = {}, syncNow = {}, turnOff = {}))
+        SyncScreen(state, SyncActions(back = back, create = {}, join = {}, syncNow = {}, turnOff = {}, checkCode = { it }))
     }
 
     /** Some devices ship without some settings screens, so this falls back to App info, then Settings. */
