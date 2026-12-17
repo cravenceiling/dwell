@@ -171,6 +171,12 @@ pub fn view(s: &LookAway, cx: &mut Cx<LookAway>) -> El {
     } else {
         Transition::scale(0.96).combined(Transition::opacity())
     };
+    // Only a new break changes the key, so the previous break's content must vanish at once
+    // instead of fading out over the new one.
+    let transition = transition.springs(rune::SpringPair::new(
+        transition.springs.enter,
+        rune::Spring::NONE,
+    ));
     let root = el()
         .w_full()
         .h_full()
@@ -399,6 +405,31 @@ mod tests {
             (960.0, 600.0),
             Env::new(true, 1.0),
         )
+    }
+
+    #[test]
+    fn a_new_break_never_shows_the_previous_one_fading_out() {
+        let mut rt = runtime();
+        rt.frame(1.0);
+        rt.update(|s, tx| {
+            s.break_action(
+                Action::Show {
+                    until_ms: 1_235_000,
+                    break_ms: 20_000,
+                },
+                1,
+                1_215_000,
+                tx,
+            )
+        });
+        rt.frame(0.016);
+        let lingering: Vec<_> = rt
+            .elements()
+            .iter()
+            .filter(|e| e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("break")))
+            .filter_map(|e| e.key.clone())
+            .collect();
+        assert_eq!(lingering, Vec::<String>::new());
     }
 
     #[test]
