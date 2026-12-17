@@ -144,6 +144,8 @@ A second Linux launch forwards its activation token and whether to show the dash
 
 The dashboard refreshes every 30 seconds. Automatic sync runs after 10 seconds, then every 5 minutes, and when another device appears nearby. Demo data covers 28 October 2026 and four earlier Wednesdays; other days are empty.
 
+On macOS, launches without a terminal on stderr append diagnostics to `~/Library/Logs/Dwell/dwell.log`. At startup, a file larger than 5 MiB is truncated. The log records break display assignments, quit reasons, the final exit code, and panics with thread names and backtraces. Terminal launches keep stderr in the terminal. Linux keeps stderr for the systemd journal.
+
 ## Day view
 
 The headline counts overlapping screens once; each device shows its own total. Details lists simultaneous device time, longest stretches, time after 23:00 and each device's apps and sites. Browser time belongs to its site or the browser app, without counting both.
@@ -165,7 +167,7 @@ Turn on Settings > General > Look-away reminders to dim every screen after conti
 | GNOME Wayland | No, use Skip | No | Requires XWayland for clickable overlays |
 | X11 | No, use Skip | No | Full display |
 
-Only displays connected at launch are covered. Restart Dwell after adding a monitor. Linux sends a desktop notification if the overlay cannot appear. Demo and headless runs do not start reminders.
+On macOS, each break remaps overlays to the currently connected displays, primary first. The startup pool reserves six overlays for a laptop plus five external displays, or the startup display count if larger. Unused overlays stay hidden without GPU surfaces. Displays beyond that pool remain uncovered and produce a log message. On Linux, only displays connected at launch are covered; restart Dwell after adding a monitor. Linux sends a desktop notification if the overlay cannot appear. Demo and headless runs do not start reminders.
 
 ## Hidden sites
 

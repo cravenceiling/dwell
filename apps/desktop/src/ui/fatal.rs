@@ -20,6 +20,7 @@ pub fn view(s: &Fatal, cx: &mut Cx<Fatal>) -> El {
         .key("fatal")
         .on_key(|_: &mut Fatal, event, tx| {
             if event.key == rune::Key::Escape || event.is_command('q') {
+                eprintln!("dwell: quit requested by fatal window keyboard");
                 tx.quit();
                 true
             } else {
@@ -49,7 +50,10 @@ pub fn view(s: &Fatal, cx: &mut Cx<Fatal>) -> El {
         .child(
             row().w_full().child(el().grow(1.0)).child(
                 Button::new("Quit")
-                    .on_press_tx(|_: &mut Fatal, tx| tx.quit())
+                    .on_press_tx(|_: &mut Fatal, tx| {
+                        eprintln!("dwell: quit requested by fatal window Quit button");
+                        tx.quit();
+                    })
                     .build(k)
                     .key("fatal-quit")
                     .default_button(),

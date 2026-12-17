@@ -124,6 +124,7 @@ impl Panel {
             tx.close_window();
             true
         } else if ev.is_command('q') {
+            eprintln!("dwell: quit requested by panel keyboard");
             tx.quit();
             true
         } else {
@@ -276,7 +277,10 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
                 .child(
                     menu("Quit Dwell")
                         .key("panel-quit")
-                        .on_press_tx(|_: &mut Panel, tx| tx.quit()),
+                        .on_press_tx(|_: &mut Panel, tx| {
+                            eprintln!("dwell: quit requested by panel Quit button");
+                            tx.quit();
+                        }),
                 ),
         )
 }

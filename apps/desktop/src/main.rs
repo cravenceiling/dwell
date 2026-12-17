@@ -1,4 +1,6 @@
 mod app;
+#[cfg(target_os = "macos")]
+mod break_displays;
 mod breaks;
 mod colors;
 mod day;
@@ -11,6 +13,8 @@ mod helpers;
 mod icons;
 mod jobs;
 mod layout;
+#[cfg(target_os = "macos")]
+mod logging;
 mod palette;
 mod platform;
 mod scenes;
@@ -53,6 +57,8 @@ fn parse(argv: impl IntoIterator<Item = String>) -> Opts {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    logging::init();
     #[cfg(target_os = "linux")]
     if std::env::args().any(|arg| arg == "--install-helpers") {
         return match helpers::install() {

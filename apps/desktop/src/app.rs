@@ -60,32 +60,59 @@ pub struct Handles {
 
 impl Shared {
     pub fn break_action(&self, action: Option<Action>) {
+        let Some(action) = action else {
+            return;
+        };
         let Some(ui) = self.ui.get() else {
             return;
         };
-        match action {
-            Some(Action::Show { until_ms }) => {
-                for overlay in ui.look_away.get().into_iter().flatten() {
-                    overlay.update(move |s, tx| {
-                        s.until_ms = until_ms;
-                        s.now_ms = platform::now_ms();
-                        s.ticking = true;
-                        tx.wake_after(Duration::from_secs(1));
-                    });
-                    overlay.fade_in(Duration::from_millis(300));
+        ui.dash.update_if(move |d, _| {
+            let ui = d.shared.ui.get().unwrap();
+            match action {
+                Action::Show { until_ms } => {
+                    #[cfg(target_os = "macos")]
+                    let assignments = {
+                        let displays = crate::break_displays::current();
+                        let pool_size = ui.look_away.get().map_or(0, Vec::len);
+                        eprintln!("dwell: break displays={displays:?}, overlay pool={pool_size}");
+                        if displays.len() > pool_size {
+                            eprintln!("dwell: {} displays exceed the break overlay pool; extra displays remain uncovered", displays.len() - pool_size);
+                        }
+                        crate::break_displays::assign(pool_size, &displays)
+                    };
+                    for (index, overlay) in ui.look_away.get().into_iter().flatten().enumerate() {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let Some(id) = assignments[index] else {
+                                overlay.update(|s, _| s.ticking = false);
+                                overlay.hide();
+                                continue;
+                            };
+                            overlay.set_display(rune::DisplayTarget::Native(
+                                rune::NativeDisplayId::MacOS(id),
+                            ));
+                        }
+                        overlay.update(move |s, tx| {
+                            s.until_ms = until_ms;
+                            s.now_ms = platform::now_ms();
+                            s.ticking = true;
+                            tx.wake_after(Duration::from_secs(1));
+                        });
+                        overlay.fade_in(Duration::from_millis(300));
+                        if index == 0 {
+                            overlay.request_keys();
+                        }
+                    }
                 }
-                if let Some(primary) = ui.look_away.get().and_then(|overlays| overlays.first()) {
-                    primary.request_keys();
+                Action::Hide => {
+                    for overlay in ui.look_away.get().into_iter().flatten() {
+                        overlay.update(|s, _| s.ticking = false);
+                        overlay.fade_out(Duration::from_millis(400));
+                    }
                 }
             }
-            Some(Action::Hide) => {
-                for overlay in ui.look_away.get().into_iter().flatten() {
-                    overlay.update(|s, _| s.ticking = false);
-                    overlay.fade_out(Duration::from_millis(400));
-                }
-            }
-            _ => {}
-        }
+            false
+        });
     }
 }
 
@@ -206,6 +233,10 @@ pub fn run(opts: Opts) -> ExitCode {
         scenes: scenes::FATAL,
         on_key: Some(|_, ev, tx| {
             if ev.key == Key::Escape || Chord::parse("mod+q").unwrap().matches_tx(ev, tx) {
+                eprintln!(
+                    "dwell: quit requested by fatal window keyboard: {:?}",
+                    ev.key
+                );
                 tx.quit();
                 true
             } else {
@@ -216,7 +247,10 @@ pub fn run(opts: Opts) -> ExitCode {
     })
     .args(opts.rune.clone())
     .windowless()
-    .on_close(|_, tx| tx.quit());
+    .on_close(|_, tx| {
+        eprintln!("dwell: quit requested by fatal window close");
+        tx.quit();
+    });
     let look_away_app = {
         let late = late.clone();
         App::new(AppSpec::new(
@@ -336,7 +370,10 @@ pub fn run(opts: Opts) -> ExitCode {
                         PANEL.lock().unwrap().toggle(&panel, rect, panel::SIZE);
                     }
                 }));
-                platform::install_quit_handler(Box::new(move || dash.quit()));
+                platform::install_quit_handler(Box::new(move || {
+                    eprintln!("dwell: quit requested by application menu");
+                    dash.quit();
+                }));
             });
         }
         if let Some(e) = startup_error {
@@ -431,7 +468,10 @@ pub fn run(opts: Opts) -> ExitCode {
                     }),
                     sync_state: Box::new(move || sync_state.sync.lock().unwrap().view()),
                     sync: Box::new(move || sync::run(&sync_now, sync::Trigger::Manual)),
-                    quit: Box::new(move || quit.quit()),
+                    quit: Box::new(move || {
+                        eprintln!("dwell: quit requested by tray menu");
+                        quit.quit();
+                    }),
                 },
             );
         }
@@ -458,18 +498,25 @@ pub fn run(opts: Opts) -> ExitCode {
                 let gnome = false;
                 #[cfg(target_os = "linux")]
                 let gnome = platform::Kind::detect() == Some(platform::Kind::Gnome);
-                for display in displays
+                #[cfg(target_os = "macos")]
+                // Rune registers overlays only before the loop. Reserve a laptop plus five
+                // external displays without allocating native windows or GPUs while hidden.
+                let targets = vec![rune::DisplayTarget::Primary; displays.len().max(6)];
+                #[cfg(target_os = "linux")]
+                let targets: Vec<_> = displays
                     .iter()
                     .filter(|d| d.primary)
                     .chain(displays.iter().filter(|d| !d.primary))
-                {
+                    .map(|d| {
+                        d.id.clone()
+                            .map_or(rune::DisplayTarget::Primary, rune::DisplayTarget::Id)
+                    })
+                    .collect();
+                for target in targets {
                     let overlay = dash_app.overlay(
                         rune::OverlaySpec::new("Dwell break", (960.0, 600.0), look_away::view)
                             .options(rune::OverlayOptions {
-                                display: display
-                                    .id
-                                    .clone()
-                                    .map_or(rune::DisplayTarget::Primary, rune::DisplayTarget::Id),
+                                display: target,
                                 placement: Some(rune::OverlayPlacement::FullScreen),
                                 input: rune::OverlayInput::All,
                                 level: rune::OverlayLevel::AboveStatus,
@@ -518,14 +565,16 @@ pub fn run(opts: Opts) -> ExitCode {
     if let Some(tracking) = tracking {
         tracking.stop();
     }
-    match result {
+    let code = match result {
         Err(e) => {
             eprintln!("dwell: {e}");
             ExitCode::FAILURE
         }
         Ok(()) if FAILED.load(Ordering::Acquire) => ExitCode::from(3),
         Ok(()) => ExitCode::SUCCESS,
-    }
+    };
+    eprintln!("dwell: event loop exited with {code:?}");
+    code
 }
 
 /// SIGTERM and SIGINT take the same quit path as the Quit command, so tracking flushes after
@@ -535,7 +584,8 @@ fn quit_on_signals(dash: AppHandle<Dash>) {
     match signal_hook::iterator::Signals::new([SIGTERM, SIGINT]) {
         Ok(mut signals) => {
             std::thread::spawn(move || {
-                if signals.forever().next().is_some() {
+                if let Some(signal) = signals.forever().next() {
+                    eprintln!("dwell: quit requested by signal {signal}");
                     dash.quit();
                 }
             });

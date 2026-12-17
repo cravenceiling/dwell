@@ -584,6 +584,7 @@ impl Dash {
         } else if chord("mod+w") {
             tx.close_window();
         } else if chord("mod+q") {
+            eprintln!("dwell: quit requested by dashboard keyboard");
             tx.quit();
         } else {
             return false;

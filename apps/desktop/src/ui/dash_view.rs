@@ -348,7 +348,10 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, leading: f32, layer: &mut Ve
         .item(
             MenuItem::new("Quit Dwell")
                 .shortcut(chord_label("mod+q"))
-                .on_select_tx(|_: &mut Dash, tx| tx.quit()),
+                .on_select_tx(|_: &mut Dash, tx| {
+                    eprintln!("dwell: quit requested by dashboard menu");
+                    tx.quit();
+                }),
         )
         .build(k, layer);
     bar.child(menu)
