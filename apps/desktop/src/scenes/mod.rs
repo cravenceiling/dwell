@@ -61,3 +61,12 @@ pub const FATAL: Scenes<Fatal> = &[
     ("db-error", settings::db_error),
     ("track-error", settings::track_error),
 ];
+
+pub const LOOK_AWAY: Scenes<crate::ui::look_away::LookAway> = &[
+    ("dark", look_away::dark),
+    ("light", look_away::dark),
+    ("long", look_away::long),
+    ("reduced", look_away::reduced),
+    ("gnome", look_away::gnome),
+];
+mod look_away;

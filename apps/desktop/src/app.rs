@@ -80,6 +80,8 @@ impl Shared {
                         }
                         crate::break_displays::assign(pool_size, &displays)
                     };
+                    let total_ms = d.shared.store.break_reminder().unwrap_or_default().break_ms;
+                    let now_ms = platform::now_ms();
                     for (index, overlay) in ui.look_away.get().into_iter().flatten().enumerate() {
                         #[cfg(target_os = "macos")]
                         {
@@ -94,7 +96,8 @@ impl Shared {
                         }
                         overlay.update(move |s, tx| {
                             s.until_ms = until_ms;
-                            s.now_ms = platform::now_ms();
+                            s.now_ms = now_ms;
+                            s.total_ms = total_ms;
                             s.ticking = true;
                             tx.wake_after(Duration::from_secs(1));
                         });
@@ -253,18 +256,24 @@ pub fn run(opts: Opts) -> ExitCode {
     });
     let look_away_app = {
         let late = late.clone();
-        App::new(AppSpec::new(
-            "Dwell break",
-            (960.0, 600.0),
-            || unreachable!(),
-            look_away::view,
-        ))
+        App::new(AppSpec {
+            scenes: scenes::LOOK_AWAY,
+            ..AppSpec::new(
+                "Dwell break",
+                (960.0, 600.0),
+                || unreachable!(),
+                look_away::view,
+            )
+        })
         .args(opts.rune.clone())
         .windowless()
         .init(move || LookAway {
             until_ms: 15_000,
             now_ms: 0,
             ticking: false,
+            total_ms: 20_000,
+            keys: true,
+            force_reduced: false,
             shared: late.get().unwrap().clone(),
         })
     };
@@ -536,6 +545,12 @@ pub fn run(opts: Opts) -> ExitCode {
                             until_ms: 0,
                             now_ms: 0,
                             ticking: false,
+                            total_ms: 0,
+                            keys: !gnome
+                                && (cfg!(target_os = "macos")
+                                    || std::env::var("XDG_SESSION_TYPE").as_deref()
+                                        == Ok("wayland")),
+                            force_reduced: false,
                             shared: shared.clone(),
                         },
                     );
