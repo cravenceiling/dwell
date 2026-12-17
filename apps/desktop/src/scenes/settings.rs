@@ -4,7 +4,7 @@ use crate::sync::{LastSync, SyncView};
 use crate::ui::dash::{Dash, Overlay};
 use crate::ui::fatal::Fatal;
 use crate::ui::panel::{Panel, PanelRow};
-use crate::ui::settings::{Autostart, Prefs};
+use crate::ui::settings::{Autostart, Prefs, Section};
 use dwell_core::{PeerInfo, Platform, SyncConfig, SyncReport};
 use rune::TextEdit;
 
@@ -15,6 +15,7 @@ fn open(s: &mut Dash) {
     s.load_now();
     s.overlay = Overlay::Settings;
     s.settings = Prefs::new();
+    s.settings.section = Section::Sync;
     s.settings.autostart = None;
     s.settings.safari = None;
     s.settings.config = Some(None);
@@ -32,10 +33,9 @@ pub fn off_invalid(s: &mut Dash) {
     s.settings.relay_expanded = true;
     s.settings.server = TextEdit::new("ftp://x");
 }
-/// Hidden Sites is the last section; without General above it, the whole list shows unscrolled.
 fn hidden(s: &mut Dash) {
     off(s);
-    s.settings.breaks = None;
+    s.settings.section = Section::HiddenSites;
 }
 pub fn hidden_sites(s: &mut Dash) {
     hidden(s);
@@ -155,14 +155,20 @@ pub fn skipped(s: &mut Dash) {
 }
 pub fn breaks(s: &mut Dash) {
     off(s);
+    s.settings.section = Section::General;
     s.settings.breaks = Some(dwell_core::BreakReminder {
         enabled: true,
         ..Default::default()
     });
 }
 
-pub fn general_mac(s: &mut Dash) {
+pub fn general(s: &mut Dash) {
     on(s);
+    s.settings.section = Section::General;
+}
+
+pub fn general_mac(s: &mut Dash) {
+    general(s);
     s.settings.autostart = Some(Autostart {
         on: true,
         note: None,

@@ -341,7 +341,7 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, leading: f32, layer: &mut Ve
         .item(
             MenuItem::new("Settings…")
                 .shortcut(chord_label("mod+comma"))
-                .on_select_tx(|d: &mut Dash, tx| settings::open(d, tx)),
+                .on_select_tx(|d: &mut Dash, tx| settings::open(d, settings::Section::General, tx)),
         )
         .separator()
         .item(MenuItem::new("About Dwell").on_select(|d: &mut Dash| d.overlay = Overlay::About))

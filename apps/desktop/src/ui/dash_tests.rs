@@ -530,7 +530,7 @@ fn settings_on_a_configured_store_shows_on_and_never_offers_create() {
     rt.update(|d, tx| {
         // The load is still in flight.
         d.settings.working = true;
-        crate::ui::settings::open(d, tx);
+        crate::ui::settings::open(d, crate::ui::settings::Section::General, tx);
     });
     settle(&mut rt, 0.4);
     assert_eq!(rt.state.overlay, Overlay::Settings);
@@ -541,6 +541,11 @@ fn settings_on_a_configured_store_shows_on_and_never_offers_create() {
 
     let mut rt = configured_runtime();
     key(&mut rt, Key::Command(','), true);
+    assert_eq!(
+        rt.state.settings.section,
+        crate::ui::settings::Section::General
+    );
+    press(&mut rt, "settings-sync");
     assert_on(&rt);
 
     let mut rt = configured_runtime();
@@ -560,6 +565,11 @@ fn settings_on_a_configured_store_shows_on_and_never_offers_create() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(&mut rt, 0.4);
+    assert_eq!(
+        rt.state.settings.section,
+        crate::ui::settings::Section::General
+    );
+    press(&mut rt, "settings-sync");
     assert_on(&rt);
 }
 

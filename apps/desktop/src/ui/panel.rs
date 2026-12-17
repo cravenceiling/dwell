@@ -265,7 +265,9 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
                         .on_press_tx(|p: &mut Panel, tx| {
                             tx.close_window();
                             if let Some(ui) = p.shared.ui.get() {
-                                ui.dash.update(settings::open);
+                                ui.dash.update(|d, tx| {
+                                    settings::open(d, settings::Section::General, tx)
+                                });
                                 ui.dash.open();
                             }
                         }),

@@ -580,7 +580,7 @@ impl Dash {
                 Mode::Week => self.step_week(by, tx),
             };
         } else if chord("mod+comma") {
-            crate::ui::settings::open(self, tx);
+            crate::ui::settings::open(self, crate::ui::settings::Section::General, tx);
         } else if chord("mod+w") {
             tx.close_window();
         } else if chord("mod+q") {

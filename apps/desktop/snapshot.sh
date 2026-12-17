@@ -57,3 +57,5 @@ done
 
 "$dwell" --demo --scene settings-on --theme dark --size 720x560 --snap "$shots/settings-on-small-demo.png"
 "$dwell" --demo --scene settings-qr --theme dark --size 720x560 --snap "$shots/settings-qr-small-demo.png"
+
+"$dwell" --demo --scene settings-general-mac --theme dark --size 720x560 --snap "$shots/settings-general-small-demo.png"

@@ -41,12 +41,6 @@ fn on(d: &mut Dash) {
     }));
 }
 const CODE: &str = "7KQ2-M3XP-R2D9-WF4H-B8TN-C6JV-Q1ZE-HY5G-4MRA-T0VD-9XKP-E3NW-J7FB-2QHS";
-/// Hidden Sites is the last section, below the sheet's fold at the test window's height.
-fn scroll_down(rt: &mut Runtime<Dash>) {
-    let (x, y) = rt.find("settings").unwrap();
-    rt.wheel(x, y, -10_000.0);
-    rt.frame(0.0);
-}
 fn click(rt: &mut Runtime<Dash>, key: &str) {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -115,7 +109,8 @@ fn url_validation_literals() {
 }
 #[test]
 fn masked_code_is_absent_from_elements_and_accessibility() {
-    let rt = runtime(on, true);
+    let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
     let elements = format!("{:?}", rt.elements());
     assert!(!elements.contains(CODE));
     assert!(!elements.contains("7KQ2"));
@@ -125,6 +120,7 @@ fn masked_code_is_absent_from_elements_and_accessibility() {
 #[test]
 fn reveal_has_two_lines_of_seven_groups_and_hide_removes_them() {
     let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
     click(&mut rt, "reveal-code");
     assert!(rt.state.settings.reveal_code);
     let lines = two_lines(CODE);
@@ -139,6 +135,7 @@ fn reveal_has_two_lines_of_seven_groups_and_hide_removes_them() {
 #[test]
 fn cancel_join_retains_text_and_error() {
     let mut rt = runtime(off, true);
+    click(&mut rt, "settings-sync");
     click(&mut rt, "begin-join");
     rt.update(|d, _| {
         d.settings
@@ -164,6 +161,7 @@ fn cancel_join_retains_text_and_error() {
 #[test]
 fn save_server_only_appears_for_a_changed_value() {
     let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
     assert!(rt.find("save-server").is_none());
     click(&mut rt, "relay-toggle");
     rt.update(|d, _| {
@@ -177,6 +175,7 @@ fn save_server_only_appears_for_a_changed_value() {
 #[test]
 fn turn_off_needs_confirmation_and_cancel_keeps_config() {
     let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
     click(&mut rt, "turn-off");
     assert!(rt.find("confirm-off").is_some());
     click(&mut rt, "cancel-off");
@@ -192,7 +191,7 @@ fn general_rows_only_appear_when_supported() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(!format!("{:?}", rt.elements()).contains("General"));
+    assert!(rt.find("break-reminder").is_none());
     rt.update(|d, _| {
         d.settings.autostart = Some(Autostart {
             on: true,
@@ -207,6 +206,7 @@ fn general_rows_only_appear_when_supported() {
 #[test]
 fn copy_feedback_expires_after_1500_ms() {
     let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
     click(&mut rt, "copy-code");
     assert!(rt.state.settings.copied_until.unwrap() > Instant::now());
     assert!(format!("{:?}", rt.elements()).contains("Copied"));
@@ -238,7 +238,8 @@ fn last_sync_uses_absolute_local_time_for_success_and_failure() {
 #[test]
 fn settings_labels_and_destructive_button_pass_contrast_in_both_themes() {
     for dark in [true, false] {
-        let rt = runtime(on, dark);
+        let mut rt = runtime(on, dark);
+        click(&mut rt, "settings-sync");
         let elements = rt.elements();
         for e in elements.iter().filter(|e| e.text.is_some()) {
             let Some(ink) = e.text_color else { continue };
@@ -246,7 +247,8 @@ fn settings_labels_and_destructive_button_pass_contrast_in_both_themes() {
                 .iter()
                 .rev()
                 .find(|parent| {
-                    e.path.starts_with(&format!("{}/", parent.path)) && parent.fill.a == 1.0
+                    (e.path == parent.path || e.path.starts_with(&format!("{}/", parent.path)))
+                        && parent.fill.a == 1.0
                 })
                 .unwrap()
                 .fill;
@@ -366,7 +368,7 @@ fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
             rune_kit::root(settings, popups)
         }
         let mut rt = Runtime::new(d, render, (720.0, 560.0), Env::new(true, 1.0));
-        rt.update(open);
+        rt.update(|d, tx| open(d, Section::General, tx));
         rt.frame(0.0);
         assert!(rt.state.settings.error.is_some(), "the first load fails");
         assert!(!rt.state.settings.working);
@@ -375,12 +377,13 @@ fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
         assert_eq!(rt.state.settings.filters, Some(vec![]));
         assert_eq!(rt.find("break-reminder").is_some(), !fail_breaks);
         assert!(rt.find("server").is_none(), "relay stays collapsed");
+        click(&mut rt, "settings-sync");
         assert_eq!(rt.find("create-code").is_some(), fail_breaks);
         assert!(
             !format!("{:?}", rt.elements()).contains("Loading"),
             "no spinner after a failed load"
         );
-        rt.update(open);
+        rt.update(|d, tx| open(d, Section::General, tx));
         rt.frame(0.1);
         assert_eq!(
             rt.state.settings.error, None,
@@ -442,7 +445,7 @@ fn adding_and_removing_a_filter_updates_its_row() {
             .replace_text("https://www.Example.com/x")
     });
     rt.frame(0.0);
-    scroll_down(&mut rt);
+    click(&mut rt, "settings-hidden-sites");
     click(&mut rt, "add-filter");
     assert_eq!(
         rt.state.settings.filters.as_ref().unwrap(),
@@ -463,7 +466,7 @@ fn invalid_filter_shows_the_problem_below_the_input() {
     let mut rt = runtime(off, true);
     rt.update(|d, _| d.settings.filter_input.replace_text("cats"));
     rt.frame(0.0);
-    scroll_down(&mut rt);
+    click(&mut rt, "settings-hidden-sites");
     click(&mut rt, "add-filter");
     let problem = rt
         .elements()
@@ -503,7 +506,7 @@ fn a_filter_load_failure_keeps_sync_settings_and_has_its_own_message() {
         (720.0, 560.0),
         Env::new(true, 1.0),
     );
-    rt.update(open);
+    rt.update(|d, tx| open(d, Section::General, tx));
     assert_eq!(rt.state.settings.config, Some(None));
     assert_eq!(rt.state.settings.error, None);
     assert_eq!(rt.state.settings.filters, None);
@@ -511,7 +514,7 @@ fn a_filter_load_failure_keeps_sync_settings_and_has_its_own_message() {
         rt.state.settings.filter_error.as_deref(),
         Some("Dwell couldn't read its database. locked")
     );
-    rt.update(open);
+    rt.update(|d, tx| open(d, Section::General, tx));
     assert_eq!(rt.state.settings.filters, Some(vec![]));
     assert_eq!(rt.state.settings.filter_error, None);
 }
@@ -519,6 +522,7 @@ fn a_filter_load_failure_keeps_sync_settings_and_has_its_own_message() {
 #[test]
 fn create_and_join_need_no_server() {
     let mut rt = runtime(off, true);
+    click(&mut rt, "settings-sync");
     assert!(rt.find("server").is_none());
     for key in ["create-code", "begin-join"] {
         let e = rt
@@ -552,6 +556,7 @@ fn create_and_join_need_no_server() {
 #[test]
 fn relay_can_be_cleared_and_validates_only_when_set() {
     let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
     assert!(rt.find("server").is_none());
     click(&mut rt, "relay-toggle");
     rt.update(|d, _| d.settings.server.replace_text(""));
@@ -595,6 +600,7 @@ fn relay_can_be_cleared_and_validates_only_when_set() {
 #[test]
 fn qr_dialog_opens_and_closes_at_the_minimum_window_size() {
     let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
     click(&mut rt, "show-qr");
     let image = rt
         .elements()
@@ -710,6 +716,7 @@ fn relay_failure_keeps_the_completed_lan_result() {
 #[test]
 fn relay_disclosure_is_left_aligned_without_a_box() {
     let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
     let elements = rt.elements();
     let toggle = elements
         .iter()
@@ -737,10 +744,11 @@ fn every_settings_control_can_be_reached_at_the_minimum_size() {
         true,
     );
     click(&mut rt, "relay-toggle");
+    click(&mut rt, "settings-general");
     click(&mut rt, "break-reminder");
-    scroll_down(&mut rt);
     click(&mut rt, "break-every-trigger");
     click(&mut rt, "option1");
+    click(&mut rt, "settings-sync");
     click(&mut rt, "turn-off");
     click(&mut rt, "cancel-off");
     click(&mut rt, "show-qr");
@@ -752,6 +760,7 @@ fn every_settings_control_can_be_reached_at_the_minimum_size() {
 #[test]
 fn reopening_settings_hides_a_previous_qr_and_the_qr_button_is_secondary() {
     let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
     let qr = rt
         .elements()
         .into_iter()
@@ -767,7 +776,7 @@ fn reopening_settings_hides_a_previous_qr_and_the_qr_button_is_secondary() {
     rt.update(|d, tx| {
         d.settings.show_qr = true;
         d.overlay = Overlay::None;
-        open(d, tx);
+        open(d, Section::General, tx);
     });
     rt.frame(0.0);
     assert!(!rt.state.settings.show_qr);
@@ -924,4 +933,72 @@ fn relay_only_config_updates_keep_the_devices_and_last_sync() {
     });
     assert_eq!(rt.state.settings.devices, devices);
     assert_eq!(rt.state.settings.sync.last, last);
+}
+
+#[test]
+fn settings_opens_on_general_with_reminders_visible_when_sync_is_on() {
+    let mut rt = runtime(
+        crate::scenes::DASH
+            .iter()
+            .find(|(name, _)| *name == "settings-general-mac")
+            .unwrap()
+            .1,
+        true,
+    );
+    rt.update(|d, tx| open(d, Section::General, tx));
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings.section, Section::General);
+    let toggle = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("break-reminder"))
+        .unwrap();
+    assert_eq!(toggle.rect, toggle.visible);
+    click(&mut rt, "break-reminder");
+    for key in [
+        "break-every-trigger",
+        "break-duration-trigger",
+        "settings-done",
+    ] {
+        let control = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap();
+        assert_eq!(control.rect, control.visible, "{key}");
+    }
+    assert!(rt.find("masked-code").is_none());
+    assert!(rt.find("filter-input").is_none());
+    click(&mut rt, "settings-sync");
+    assert!(rt.find("masked-code").is_some());
+    assert!(rt.find("break-reminder").is_none());
+    assert!(rt.find("filter-input").is_none());
+    click(&mut rt, "settings-hidden-sites");
+    assert!(rt.find("filter-input").is_some());
+    assert!(rt.find("masked-code").is_none());
+}
+
+#[test]
+fn reopening_selects_general_or_the_requested_sync_section() {
+    let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
+    click(&mut rt, "relay-toggle");
+    click(&mut rt, "turn-off");
+    click(&mut rt, "cancel-off");
+    click(&mut rt, "settings-done");
+    rt.update(|d, tx| open(d, Section::General, tx));
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings.section, Section::General);
+    assert!(rt.find("break-reminder").is_some());
+    assert!(rt.find("masked-code").is_none());
+    click(&mut rt, "settings-done");
+    rt.update(|d, tx| open(d, Section::Sync, tx));
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings.section, Section::Sync);
+    let code = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("masked-code"))
+        .unwrap();
+    assert_eq!(code.rect, code.visible);
 }

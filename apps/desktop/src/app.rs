@@ -382,7 +382,7 @@ pub fn run(opts: Opts) -> ExitCode {
             dash.update(move |d, tx| {
                 d.refresh(tx);
                 if opts.launch == Launch::Settings {
-                    settings::open(d, tx);
+                    settings::open(d, settings::Section::General, tx);
                 } else {
                     // Seeds `configured`, so Sync Now is offered before the first sync ends.
                     settings::load(d, tx);
@@ -415,7 +415,7 @@ pub fn run(opts: Opts) -> ExitCode {
                         }
                         settings.update(move |d, tx| {
                             if !FAILED.load(Ordering::Acquire) {
-                                settings::open(d, tx);
+                                settings::open(d, settings::Section::General, tx);
                                 d.shared.ui.get().unwrap().dash.activate(token);
                             }
                         });

@@ -10,7 +10,15 @@ use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Loader, Select, SelectAppearance, Switch, TextInput};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Sync,
+    HiddenSites,
+}
+
 pub struct Prefs {
+    pub section: Section,
     pub config: Option<Option<SyncConfig>>,
     pub server: TextEdit,
     pub join: Option<TextEdit>,
@@ -46,6 +54,7 @@ pub struct Autostart {
 impl Prefs {
     pub fn new() -> Prefs {
         Prefs {
+            section: Section::General,
             breaks: None,
             breaks_busy: false,
             breaks_picking: None,
@@ -105,7 +114,10 @@ impl Prefs {
 }
 
 /// Every way into Settings goes through here, so it never shows before the saved state.
-pub fn open(d: &mut Dash, tx: &mut Tx) {
+pub fn open(d: &mut Dash, section: Section, tx: &mut Tx) {
+    d.settings.section = section;
+    d.settings.breaks_picking = None;
+    tx.scroll_to_y("settings-body", 0.0);
     d.overlay = Overlay::Settings;
     d.settings.show_qr = false;
     load(d, tx);
@@ -253,7 +265,7 @@ pub fn change_filter(d: &mut Dash, site: String, add: bool, tx: &mut Tx) {
                         dwell_core::DwellError::InvalidArgument(message) => message,
                         error => crate::format::error("save hidden sites", &error),
                     });
-                    open(d, tx);
+                    open(d, Section::HiddenSites, tx);
                 }
             }
             true
@@ -619,180 +631,184 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
     .gap(6.0)
     .center()
     .radius(11.0);
-    let mut form = col().w_full().gap(14.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(text("Sync").font(font::TITLE).color(k.c.text_base))
-            .child(el().grow(1.0))
-            .child(status),
-    );
-    if loaded {
-        if let Some(config) = config {
-            let mut code_row = row()
+    let mut form = col().w_full().gap(14.0);
+    if p.section == Section::Sync {
+        form = form.child(
+            row()
                 .w_full()
                 .center_y()
                 .gap(8.0)
-                .child(text("Sync code").font(font::LABEL).color(k.c.text_base))
-                .child(el().grow(1.0));
-            if !p.reveal_code {
-                code_row = code_row.child(
-                    text("••••-••••-••••-…")
-                        .key("masked-code")
-                        .label("Hidden")
-                        .font(font::BODY.mono())
-                        .color(k.c.text_muted),
-                );
-            }
-            form = form.child(
-                code_row
-                    .child(
-                        Button::new(if p.reveal_code { "Hide" } else { "Show" })
-                            .on_press(|d: &mut Dash| {
-                                d.settings.reveal_code = !d.settings.reveal_code
-                            })
-                            .build(k)
-                            .key("reveal-code"),
-                    )
-                    .child(
-                        Button::new(if p.copied_until.is_some_and(|t| t > Instant::now()) {
-                            "Copied"
-                        } else {
-                            "Copy"
-                        })
-                        .on_press_tx(copy)
-                        .build(k)
-                        .key("copy-code"),
-                    )
-                    .child(
-                        Button::new("Show QR Code")
-                            .on_press(|d: &mut Dash| d.settings.show_qr = true)
-                            .build(k)
-                            .key("show-qr"),
-                    ),
-            );
-            if p.reveal_code {
-                form = form.child(
-                    text(two_lines(&config.sync_code))
-                        .key("revealed-code")
-                        .font(font::BODY.mono())
-                        .color(k.c.text_base)
-                        .selectable(true)
-                        .w_full(),
-                );
-            }
-            form = form.child(last_sync(p, k, &d.shared.tz));
-            let now = if d.shared.demo {
-                match &p.sync.last {
-                    Some(LastSync::Ok { at, .. } | LastSync::Failed { at, .. }) => {
-                        at.as_millisecond()
-                    }
-                    None => crate::platform::now_ms(),
+                .child(text("Sync").font(font::TITLE).color(k.c.text_base))
+                .child(el().grow(1.0))
+                .child(status),
+        );
+        if loaded {
+            if let Some(config) = config {
+                let mut code_row = row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(text("Sync code").font(font::LABEL).color(k.c.text_base))
+                    .child(el().grow(1.0));
+                if !p.reveal_code {
+                    code_row = code_row.child(
+                        text("••••-••••-••••-…")
+                            .key("masked-code")
+                            .label("Hidden")
+                            .font(font::BODY.mono())
+                            .color(k.c.text_muted),
+                    );
                 }
-            } else {
-                crate::platform::now_ms()
-            };
-            let mut devices = col()
-                .w_full()
-                .gap(8.0)
-                .child(text("Devices").font(font::LABEL).color(k.c.text_base));
-            if !p.devices.iter().any(|peer| peer.nearby) {
-                devices = devices.child(
-                    text("No nearby devices")
-                        .key("no-nearby")
-                        .font(font::BODY)
-                        .color(k.c.text_muted),
-                );
-            }
-            for peer in &p.devices {
-                let status = {
-                    if peer.nearby {
-                        if peer.last_synced_ms == 0 {
-                            "Nearby, waiting to sync".into()
-                        } else {
-                            let minutes = (now - peer.last_synced_ms).max(0) / 60_000;
-                            if minutes == 0 {
-                                "Nearby, synced just now".into()
-                            } else if minutes < 60 {
-                                format!("Nearby, synced {minutes} min ago")
-                            } else if minutes < 1440 {
-                                format!("Nearby, synced {} hr ago", minutes / 60)
-                            } else {
-                                format!("Nearby, synced {} days ago", minutes / 1440)
-                            }
-                        }
-                    } else if peer.last_seen_ms == 0 {
-                        "Not nearby yet".into()
-                    } else {
-                        let seen = Timestamp::from_millisecond(peer.last_seen_ms)
-                            .unwrap()
-                            .to_zoned(d.shared.tz.clone());
-                        let today = Timestamp::from_millisecond(now)
-                            .unwrap()
-                            .to_zoned(d.shared.tz.clone())
-                            .date();
-                        let days = today.since(seen.date()).unwrap().get_days();
-                        let label = if days == 0 {
-                            format!("today {}", seen.strftime("%H:%M"))
-                        } else if (1..7).contains(&days) {
-                            seen.strftime("%a").to_string()
-                        } else {
-                            seen.strftime("%Y-%m-%d").to_string()
-                        };
-                        format!("Last seen {label}")
-                    }
-                };
-                devices = devices.child(
-                    row()
-                        .w_full()
-                        .gap(10.0)
-                        .center_y()
-                        .child(el().size(6.0, 6.0).radius(3.0).fill(if peer.nearby {
-                            k.c.success.fg
-                        } else {
-                            k.c.text_muted
-                        }))
+                form = form.child(
+                    code_row
                         .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(3.0)
-                                .child(
-                                    text(&peer.name)
-                                        .font(font::BODY)
-                                        .color(k.c.text_base)
-                                        .truncate()
-                                        .w_full(),
-                                )
-                                .child(
-                                    text(status)
-                                        .font(font::BODY)
-                                        .color(k.c.text_muted)
-                                        .wrap()
-                                        .w_full(),
-                                ),
+                            Button::new(if p.reveal_code { "Hide" } else { "Show" })
+                                .on_press(|d: &mut Dash| {
+                                    d.settings.reveal_code = !d.settings.reveal_code
+                                })
+                                .build(k)
+                                .key("reveal-code"),
+                        )
+                        .child(
+                            Button::new(if p.copied_until.is_some_and(|t| t > Instant::now()) {
+                                "Copied"
+                            } else {
+                                "Copy"
+                            })
+                            .on_press_tx(copy)
+                            .build(k)
+                            .key("copy-code"),
+                        )
+                        .child(
+                            Button::new("Show QR Code")
+                                .on_press(|d: &mut Dash| d.settings.show_qr = true)
+                                .build(k)
+                                .key("show-qr"),
                         ),
                 );
-            }
-            form = form.child(devices);
-            form = form.child(
-                row().w_full().child(
-                    Button::new(if p.relay_expanded {
-                        "▾ Relay server (optional)"
-                    } else {
-                        "▸ Relay server (optional)"
-                    })
-                    .variant(ButtonVariant::Ghost)
-                    .expanded(p.relay_expanded)
-                    .on_press(|d: &mut Dash| d.settings.relay_expanded = !d.settings.relay_expanded)
-                    .build(k)
-                    .px(0.0)
-                    .key("relay-toggle"),
-                ),
-            );
-            if p.relay_expanded {
-                form = form.child(col().w_full().gap(7.0)
+                if p.reveal_code {
+                    form = form.child(
+                        text(two_lines(&config.sync_code))
+                            .key("revealed-code")
+                            .font(font::BODY.mono())
+                            .color(k.c.text_base)
+                            .selectable(true)
+                            .w_full(),
+                    );
+                }
+                form = form.child(last_sync(p, k, &d.shared.tz));
+                let now = if d.shared.demo {
+                    match &p.sync.last {
+                        Some(LastSync::Ok { at, .. } | LastSync::Failed { at, .. }) => {
+                            at.as_millisecond()
+                        }
+                        None => crate::platform::now_ms(),
+                    }
+                } else {
+                    crate::platform::now_ms()
+                };
+                let mut devices = col()
+                    .w_full()
+                    .gap(8.0)
+                    .child(text("Devices").font(font::LABEL).color(k.c.text_base));
+                if !p.devices.iter().any(|peer| peer.nearby) {
+                    devices = devices.child(
+                        text("No nearby devices")
+                            .key("no-nearby")
+                            .font(font::BODY)
+                            .color(k.c.text_muted),
+                    );
+                }
+                for peer in &p.devices {
+                    let status = {
+                        if peer.nearby {
+                            if peer.last_synced_ms == 0 {
+                                "Nearby, waiting to sync".into()
+                            } else {
+                                let minutes = (now - peer.last_synced_ms).max(0) / 60_000;
+                                if minutes == 0 {
+                                    "Nearby, synced just now".into()
+                                } else if minutes < 60 {
+                                    format!("Nearby, synced {minutes} min ago")
+                                } else if minutes < 1440 {
+                                    format!("Nearby, synced {} hr ago", minutes / 60)
+                                } else {
+                                    format!("Nearby, synced {} days ago", minutes / 1440)
+                                }
+                            }
+                        } else if peer.last_seen_ms == 0 {
+                            "Not nearby yet".into()
+                        } else {
+                            let seen = Timestamp::from_millisecond(peer.last_seen_ms)
+                                .unwrap()
+                                .to_zoned(d.shared.tz.clone());
+                            let today = Timestamp::from_millisecond(now)
+                                .unwrap()
+                                .to_zoned(d.shared.tz.clone())
+                                .date();
+                            let days = today.since(seen.date()).unwrap().get_days();
+                            let label = if days == 0 {
+                                format!("today {}", seen.strftime("%H:%M"))
+                            } else if (1..7).contains(&days) {
+                                seen.strftime("%a").to_string()
+                            } else {
+                                seen.strftime("%Y-%m-%d").to_string()
+                            };
+                            format!("Last seen {label}")
+                        }
+                    };
+                    devices = devices.child(
+                        row()
+                            .w_full()
+                            .gap(10.0)
+                            .center_y()
+                            .child(el().size(6.0, 6.0).radius(3.0).fill(if peer.nearby {
+                                k.c.success.fg
+                            } else {
+                                k.c.text_muted
+                            }))
+                            .child(
+                                col()
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .gap(3.0)
+                                    .child(
+                                        text(&peer.name)
+                                            .font(font::BODY)
+                                            .color(k.c.text_base)
+                                            .truncate()
+                                            .w_full(),
+                                    )
+                                    .child(
+                                        text(status)
+                                            .font(font::BODY)
+                                            .color(k.c.text_muted)
+                                            .wrap()
+                                            .w_full(),
+                                    ),
+                            ),
+                    );
+                }
+                form = form.child(devices);
+                form = form.child(
+                    row().w_full().child(
+                        Button::new(if p.relay_expanded {
+                            "▾ Relay server (optional)"
+                        } else {
+                            "▸ Relay server (optional)"
+                        })
+                        .variant(ButtonVariant::Ghost)
+                        .expanded(p.relay_expanded)
+                        .on_press(|d: &mut Dash| {
+                            d.settings.relay_expanded = !d.settings.relay_expanded
+                        })
+                        .build(k)
+                        .px(0.0)
+                        .key("relay-toggle"),
+                    ),
+                );
+                if p.relay_expanded {
+                    form = form.child(col().w_full().gap(7.0)
                     .child(text("Sync across networks with your own relay. Leave blank for LAN only.")
                         .font(font::BODY).color(k.c.text_muted).wrap().w_full())
                     .child(TextInput::new(&p.server).label("Relay server")
@@ -801,129 +817,356 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                         .on_edit(|d: &mut Dash| &mut d.settings.server)
                         .on_submit(|d: &mut Dash, tx| act(d, Action::Save, tx))
                         .build(k).key("server")));
-                if let Some(problem) = problem {
-                    form = form.child(
-                        text(problem)
-                            .key("server-problem")
-                            .font(font::BODY)
-                            .color(k.c.danger.fg)
-                            .wrap()
-                            .w_full(),
-                    );
+                    if let Some(problem) = problem {
+                        form = form.child(
+                            text(problem)
+                                .key("server-problem")
+                                .font(font::BODY)
+                                .color(k.c.danger.fg)
+                                .wrap()
+                                .w_full(),
+                        );
+                    }
+                    if p.server.text != config.server_url.as_deref().unwrap_or("") {
+                        form = form.child(
+                            Button::new("Save Relay")
+                                .disabled(!valid_server(p) || p.working)
+                                .on_press_tx(|d: &mut Dash, tx| act(d, Action::Save, tx))
+                                .build(k)
+                                .key("save-server"),
+                        );
+                    }
                 }
-                if p.server.text != config.server_url.as_deref().unwrap_or("") {
-                    form = form.child(
-                        Button::new("Save Relay")
-                            .disabled(!valid_server(p) || p.working)
-                            .on_press_tx(|d: &mut Dash, tx| act(d, Action::Save, tx))
+                let actions = row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        Button::new("Turn Off Sync…")
+                            .variant(ButtonVariant::Danger)
+                            .on_press(|d: &mut Dash| d.settings.confirm_off = true)
                             .build(k)
-                            .key("save-server"),
-                    );
-                }
-            }
-            let actions = row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    Button::new("Turn Off Sync…")
-                        .variant(ButtonVariant::Danger)
-                        .on_press(|d: &mut Dash| d.settings.confirm_off = true)
+                            .fill(k.c.danger.bg)
+                            .border(1.0, k.c.danger.border)
+                            .key("turn-off"),
+                    )
+                    .child(el().grow(1.0));
+                form = form.child(
+                    actions.child(
+                        Button::new(if p.sync.running {
+                            "Syncing…"
+                        } else {
+                            "Sync Now"
+                        })
+                        .disabled(p.sync.running)
+                        .on_press(|d: &mut Dash| sync::run(&d.shared, Trigger::Manual))
                         .build(k)
-                        .fill(k.c.danger.bg)
-                        .border(1.0, k.c.danger.border)
-                        .key("turn-off"),
-                )
-                .child(el().grow(1.0));
-            form = form.child(
-                actions.child(
-                    Button::new(if p.sync.running {
-                        "Syncing…"
-                    } else {
-                        "Sync Now"
-                    })
-                    .disabled(p.sync.running)
-                    .on_press(|d: &mut Dash| sync::run(&d.shared, Trigger::Manual))
-                    .build(k)
-                    .key("sync-now"),
-                ),
-            );
-        } else if let Some(join) = &p.join {
-            form = form
-                .child(
-                    col()
-                        .w_full()
-                        .gap(7.0)
-                        .child(text("Sync code").font(font::LABEL).color(k.c.text_base))
-                        .child(
-                            rune::text_input(join, font::BODY.mono())
-                                .label("Sync code")
-                                .placeholder(
-                                    "Paste a sync code or dwell://join link",
-                                    k.c.text_muted,
-                                )
-                                .w_full()
-                                .min_h(80.0)
-                                .padding(10.0)
-                                .radius(7.0)
-                                .fill(k.c.bg_base)
-                                .border(1.0, k.c.border_weak)
-                                .color(k.c.text_base)
-                                .caret(k.c.text_base, k.selection())
-                                .on_edit(|d: &mut Dash| d.settings.join.as_mut().unwrap())
-                                .on_input_key(|d: &mut Dash, event, tx| {
-                                    if event.key == rune::Key::Enter {
-                                        act(d, Action::Join, tx);
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                })
-                                .key("join-code"),
-                        ),
-                )
-                .child(
+                        .key("sync-now"),
+                    ),
+                );
+            } else if let Some(join) = &p.join {
+                form = form
+                    .child(
+                        col()
+                            .w_full()
+                            .gap(7.0)
+                            .child(text("Sync code").font(font::LABEL).color(k.c.text_base))
+                            .child(
+                                rune::text_input(join, font::BODY.mono())
+                                    .label("Sync code")
+                                    .placeholder(
+                                        "Paste a sync code or dwell://join link",
+                                        k.c.text_muted,
+                                    )
+                                    .w_full()
+                                    .min_h(80.0)
+                                    .padding(10.0)
+                                    .radius(7.0)
+                                    .fill(k.c.bg_base)
+                                    .border(1.0, k.c.border_weak)
+                                    .color(k.c.text_base)
+                                    .caret(k.c.text_base, k.selection())
+                                    .on_edit(|d: &mut Dash| d.settings.join.as_mut().unwrap())
+                                    .on_input_key(|d: &mut Dash, event, tx| {
+                                        if event.key == rune::Key::Enter {
+                                            act(d, Action::Join, tx);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    })
+                                    .key("join-code"),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .child(el().grow(1.0))
+                            .child(
+                                Button::new("Cancel")
+                                    .on_press(|d: &mut Dash| d.settings.cancel_join())
+                                    .build(k)
+                                    .key("cancel-join"),
+                            )
+                            .child(
+                                Button::new("Join")
+                                    .variant(ButtonVariant::Submit)
+                                    .disabled(join.text.trim().is_empty() || p.working)
+                                    .on_press_tx(|d: &mut Dash, tx| act(d, Action::Join, tx))
+                                    .build(k)
+                                    .key("join")
+                                    .default_button(),
+                            ),
+                    );
+            } else {
+                form = form.child(
                     row()
                         .w_full()
                         .gap(8.0)
                         .child(el().grow(1.0))
                         .child(
-                            Button::new("Cancel")
-                                .on_press(|d: &mut Dash| d.settings.cancel_join())
+                            Button::new("Join…")
+                                .disabled(p.working)
+                                .on_press(|d: &mut Dash| d.settings.begin_join())
                                 .build(k)
-                                .key("cancel-join"),
+                                .key("begin-join"),
                         )
                         .child(
-                            Button::new("Join")
+                            Button::new("Create Sync Code")
                                 .variant(ButtonVariant::Submit)
-                                .disabled(join.text.trim().is_empty() || p.working)
-                                .on_press_tx(|d: &mut Dash, tx| act(d, Action::Join, tx))
+                                .disabled(p.working)
+                                .on_press_tx(|d: &mut Dash, tx| act(d, Action::Create, tx))
                                 .build(k)
-                                .key("join")
-                                .default_button(),
+                                .key("create-code"),
                         ),
                 );
+            }
+        }
+        let footer = if config.is_some() {
+            "Use this code on your other devices. Anyone with it can read your history, so keep it private. Nearby devices sync automatically and every 5 minutes.".to_owned()
         } else {
+            format!(
+                "Use one sync code on every device. Nearby devices sync directly, with no server. Sync sends app names, domains, times and this {}'s name, encrypted with the sync code.",
+                platform::DEVICE_NOUN
+            )
+        };
+        if loaded {
+            form = form.child(
+                text(footer)
+                    .font(font::BODY)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .w_full(),
+            );
+        }
+    }
+    if p.section == Section::General {
+        if let Some(auto) = &p.autostart {
             form = form.child(
                 row()
                     .w_full()
-                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text("Launch at login")
+                            .font(font::BODY)
+                            .color(k.c.text_base),
+                    )
                     .child(el().grow(1.0))
                     .child(
-                        Button::new("Join…")
-                            .disabled(p.working)
-                            .on_press(|d: &mut Dash| d.settings.begin_join())
+                        Switch::new(auto.on)
+                            .label("Launch at login")
+                            .hide_label()
+                            .disabled(p.autostart_busy)
+                            .on_toggle(toggle_autostart)
                             .build(k)
-                            .key("begin-join"),
+                            .key("autostart"),
+                    ),
+            );
+            if let Some(note) = &auto.note {
+                form = form.child(
+                    text(note)
+                        .font(font::BODY)
+                        .color(k.c.danger.fg)
+                        .wrap()
+                        .w_full(),
+                );
+            }
+        }
+        if let Some(on) = p.safari {
+            form = form.child(row().w_full().center_y().gap(16.0)
+            .child(col().grow(1.0).min_w(0.0).gap(4.0)
+                .child(text("Record Safari sites").font(font::BODY).color(k.c.text_base))
+                .child(text("Dwell can't tell Safari Private windows apart from normal ones. With this on, private browsing is recorded.")
+                    .font(font::BODY).color(k.c.text_muted).wrap().w_full()))
+            .child(Switch::new(on).label("Record Safari sites").hide_label()
+                .on_toggle(|d: &mut Dash| { if let Some(on) = &mut d.settings.safari {
+                    *on = !*on; platform::write_pref(Pref::RecordSafariSites, *on);
+                }}).build(k).key("safari")));
+        }
+        if let Some(config) = p.breaks {
+            form = form.child(row().w_full().center_y().gap(16.0)
+            .child(col().grow(1.0).min_w(0.0).gap(4.0)
+                .child(text("Look-away reminders").font(font::BODY).color(k.c.text_base))
+                .child(text("Dims every screen for a short break after continuous screen time. Esc or Skip ends it early.")
+                    .font(font::BODY).color(k.c.text_muted).wrap().w_full()))
+            .child(Switch::new(config.enabled).label("Look-away reminders").hide_label()
+                .disabled(p.breaks_busy).on_toggle_tx(|d: &mut Dash, tx| {
+                    if let Some(config) = d.settings.breaks { save_breaks(d, BreakReminder { enabled: !config.enabled, ..config }, tx); }
+                }).build(k).key("break-reminder")));
+            if config.enabled {
+                let mut choices = row().w_full().gap(14.0);
+                for (every, key, label, presets) in [
+                    (
+                        true,
+                        "break-every",
+                        "Every",
+                        [
+                            ("20 min", 1_200_000),
+                            ("30 min", 1_800_000),
+                            ("45 min", 2_700_000),
+                            ("60 min", 3_600_000),
+                        ],
+                    ),
+                    (
+                        false,
+                        "break-duration",
+                        "Break",
+                        [
+                            ("20 s", 20_000),
+                            ("1 min", 60_000),
+                            ("2 min", 120_000),
+                            ("5 min", 300_000),
+                        ],
+                    ),
+                ] {
+                    let labels = presets.map(|(label, _)| label);
+                    let current = presets
+                        .iter()
+                        .find(|(_, ms)| {
+                            *ms == if every {
+                                config.every_ms
+                            } else {
+                                config.break_ms
+                            }
+                        })
+                        .map(|(label, _)| *label);
+                    choices = choices.child(
+                        col()
+                            .gap(7.0)
+                            .child(text(label).font(font::LABEL).color(k.c.text_base))
+                            .child(
+                                Select::new(key, &labels)
+                                    .label(label)
+                                    .current(current)
+                                    .appearance(SelectAppearance::Field)
+                                    .width(220.0)
+                                    .placement(rune_kit::Placement::BottomStart)
+                                    .disabled(p.breaks_busy)
+                                    .open(p.breaks_picking == Some(every))
+                                    .on_toggle(move |d: &mut Dash| {
+                                        d.settings.breaks_picking =
+                                            if d.settings.breaks_picking == Some(every) {
+                                                None
+                                            } else {
+                                                Some(every)
+                                            }
+                                    })
+                                    .on_close(|d: &mut Dash| d.settings.breaks_picking = None)
+                                    .on_choose(move |d: &mut Dash, label, tx| {
+                                        if let Some((_, ms)) =
+                                            presets.iter().find(|(name, _)| *name == label)
+                                            && let Some(mut config) = d.settings.breaks
+                                        {
+                                            if every {
+                                                config.every_ms = *ms;
+                                            } else {
+                                                config.break_ms = *ms;
+                                            }
+                                            save_breaks(d, config, tx);
+                                        }
+                                    })
+                                    .build(k, popups),
+                            ),
+                    );
+                }
+                form = form.child(choices);
+            }
+        }
+    }
+    if p.section == Section::HiddenSites {
+        form = form
+        .child(text("Dwell records no site name for these. Time still counts for the browser. Sites already recorded lose their name on all your devices.")
+            .font(font::BODY).color(k.c.text_muted).wrap().w_full());
+        for domain in p.filters.iter().flatten() {
+            let remove = domain.clone();
+            form = form.child(
+                row()
+                    .key(format!("filter-{domain}"))
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(
+                        text(domain)
+                            .font(font::BODY)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .truncate(),
                     )
                     .child(
-                        Button::new("Create Sync Code")
-                            .variant(ButtonVariant::Submit)
-                            .disabled(p.working)
-                            .on_press_tx(|d: &mut Dash, tx| act(d, Action::Create, tx))
+                        Button::new("Remove")
+                            .disabled(p.filter_busy)
+                            .on_press_tx(move |d: &mut Dash, tx| {
+                                change_filter(d, remove.clone(), false, tx)
+                            })
                             .build(k)
-                            .key("create-code"),
+                            .key(format!("remove-filter-{domain}")),
                     ),
+            );
+        }
+        form = form.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    TextInput::new(&p.filter_input)
+                        .label("Website domain")
+                        .placeholder("example.com")
+                        .width(None)
+                        .disabled(p.filter_busy || p.filters.is_none())
+                        .invalid(p.filter_error.is_some())
+                        .on_edit(|d: &mut Dash| &mut d.settings.filter_input)
+                        .on_submit(|d: &mut Dash, tx| {
+                            change_filter(d, d.settings.filter_input.text.clone(), true, tx)
+                        })
+                        .build(k)
+                        .grow(1.0)
+                        .key("filter-input"),
+                )
+                .child(
+                    Button::new("Add")
+                        .disabled(
+                            p.filter_busy
+                                || p.filters.is_none()
+                                || p.filter_input.text.trim().is_empty(),
+                        )
+                        .on_press_tx(|d: &mut Dash, tx| {
+                            change_filter(d, d.settings.filter_input.text.clone(), true, tx)
+                        })
+                        .build(k)
+                        .key("add-filter"),
+                ),
+        );
+        if let Some(error) = &p.filter_error {
+            form = form.child(
+                text(error)
+                    .key("filter-problem")
+                    .role("alert")
+                    .font(font::BODY)
+                    .color(k.c.danger.fg)
+                    .wrap()
+                    .w_full(),
             );
         }
     }
@@ -938,240 +1181,56 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                 .w_full(),
         );
     }
-    let footer = if config.is_some() {
-        "Use this code on your other devices. Anyone with it can read your history, so keep it private. Nearby devices sync automatically and every 5 minutes.".to_owned()
-    } else {
-        format!(
-            "Use one sync code on every device. Nearby devices sync directly, with no server. Sync sends app names, domains, times and this {}'s name, encrypted with the sync code.",
-            platform::DEVICE_NOUN
-        )
-    };
-    if loaded {
-        form = form.child(
-            text(footer)
-                .font(font::BODY)
+    let page = crate::ui::dash_view::Page::of(k.dark);
+    let mut sections = row()
+        .key("settings-sections")
+        .role("radiogroup")
+        .label("Settings section")
+        .focus_group()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(9.0)
+        .fill(page.track);
+    for (key, label, section) in [
+        ("settings-general", "General", Section::General),
+        ("settings-sync", "Sync", Section::Sync),
+        (
+            "settings-hidden-sites",
+            "Hidden Sites",
+            Section::HiddenSites,
+        ),
+    ] {
+        let selected = p.section == section;
+        let segment = text(label)
+            .key(key)
+            .role("radio")
+            .label(label)
+            .checked(selected)
+            .focusable(true)
+            .focus_selected(selected)
+            .font(rune::TextStyle::new(12.5, 600.0))
+            .px(12.0)
+            .py(4.0)
+            .radius(7.0);
+        sections = sections.child(if selected {
+            crate::ui::dash_view::accent(segment).color(Color::WHITE)
+        } else {
+            segment
                 .color(k.c.text_muted)
-                .wrap()
-                .w_full(),
-        );
-    }
-    if p.autostart.is_some() || p.safari.is_some() || p.breaks.is_some() {
-        form = form
-            .child(el().w_full().h(1.0).fill(k.c.border_weak))
-            .child(text("General").font(font::TITLE).color(k.c.text_base));
-    }
-    if let Some(auto) = &p.autostart {
-        form = form.child(
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    text("Launch at login")
-                        .font(font::BODY)
-                        .color(k.c.text_base),
-                )
-                .child(el().grow(1.0))
-                .child(
-                    Switch::new(auto.on)
-                        .label("Launch at login")
-                        .hide_label()
-                        .disabled(p.autostart_busy)
-                        .on_toggle(toggle_autostart)
-                        .build(k)
-                        .key("autostart"),
-                ),
-        );
-        if let Some(note) = &auto.note {
-            form = form.child(
-                text(note)
-                    .font(font::BODY)
-                    .color(k.c.danger.fg)
-                    .wrap()
-                    .w_full(),
-            );
-        }
-    }
-    if let Some(on) = p.safari {
-        form = form.child(row().w_full().center_y().gap(16.0)
-            .child(col().grow(1.0).min_w(0.0).gap(4.0)
-                .child(text("Record Safari sites").font(font::BODY).color(k.c.text_base))
-                .child(text("Dwell can't tell Safari Private windows apart from normal ones. With this on, private browsing is recorded.")
-                    .font(font::BODY).color(k.c.text_muted).wrap().w_full()))
-            .child(Switch::new(on).label("Record Safari sites").hide_label()
-                .on_toggle(|d: &mut Dash| { if let Some(on) = &mut d.settings.safari {
-                    *on = !*on; platform::write_pref(Pref::RecordSafariSites, *on);
-                }}).build(k).key("safari")));
-    }
-    if let Some(config) = p.breaks {
-        form = form.child(row().w_full().center_y().gap(16.0)
-            .child(col().grow(1.0).min_w(0.0).gap(4.0)
-                .child(text("Look-away reminders").font(font::BODY).color(k.c.text_base))
-                .child(text("Dims every screen for a short break after continuous screen time. Esc or Skip ends it early.")
-                    .font(font::BODY).color(k.c.text_muted).wrap().w_full()))
-            .child(Switch::new(config.enabled).label("Look-away reminders").hide_label()
-                .disabled(p.breaks_busy).on_toggle_tx(|d: &mut Dash, tx| {
-                    if let Some(config) = d.settings.breaks { save_breaks(d, BreakReminder { enabled: !config.enabled, ..config }, tx); }
-                }).build(k).key("break-reminder")));
-        if config.enabled {
-            let mut choices = row().w_full().gap(14.0);
-            for (every, key, label, presets) in [
-                (
-                    true,
-                    "break-every",
-                    "Every",
-                    [
-                        ("20 min", 1_200_000),
-                        ("30 min", 1_800_000),
-                        ("45 min", 2_700_000),
-                        ("60 min", 3_600_000),
-                    ],
-                ),
-                (
-                    false,
-                    "break-duration",
-                    "Break",
-                    [
-                        ("20 s", 20_000),
-                        ("1 min", 60_000),
-                        ("2 min", 120_000),
-                        ("5 min", 300_000),
-                    ],
-                ),
-            ] {
-                let labels = presets.map(|(label, _)| label);
-                let current = presets
-                    .iter()
-                    .find(|(_, ms)| {
-                        *ms == if every {
-                            config.every_ms
-                        } else {
-                            config.break_ms
-                        }
-                    })
-                    .map(|(label, _)| *label);
-                choices = choices.child(
-                    col()
-                        .gap(7.0)
-                        .child(text(label).font(font::LABEL).color(k.c.text_base))
-                        .child(
-                            Select::new(key, &labels)
-                                .label(label)
-                                .current(current)
-                                .appearance(SelectAppearance::Field)
-                                .width(220.0)
-                                .placement(rune_kit::Placement::BottomStart)
-                                .disabled(p.breaks_busy)
-                                .open(p.breaks_picking == Some(every))
-                                .on_toggle(move |d: &mut Dash| {
-                                    d.settings.breaks_picking =
-                                        if d.settings.breaks_picking == Some(every) {
-                                            None
-                                        } else {
-                                            Some(every)
-                                        }
-                                })
-                                .on_close(|d: &mut Dash| d.settings.breaks_picking = None)
-                                .on_choose(move |d: &mut Dash, label, tx| {
-                                    if let Some((_, ms)) =
-                                        presets.iter().find(|(name, _)| *name == label)
-                                        && let Some(mut config) = d.settings.breaks
-                                    {
-                                        if every {
-                                            config.every_ms = *ms;
-                                        } else {
-                                            config.break_ms = *ms;
-                                        }
-                                        save_breaks(d, config, tx);
-                                    }
-                                })
-                                .build(k, popups),
-                        ),
-                );
-            }
-            form = form.child(choices);
-        }
-    }
-    form = form
-        .child(el().w_full().h(1.0).fill(k.c.border_weak))
-        .child(text("Hidden Sites").font(font::TITLE).color(k.c.text_base))
-        .child(text("Dwell records no site name for these. Time still counts for the browser. Sites already recorded lose their name on all your devices.")
-            .font(font::BODY).color(k.c.text_muted).wrap().w_full());
-    for domain in p.filters.iter().flatten() {
-        let remove = domain.clone();
-        form = form.child(
-            row()
-                .key(format!("filter-{domain}"))
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    text(domain)
-                        .font(font::BODY)
-                        .color(k.c.text_base)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(
-                    Button::new("Remove")
-                        .disabled(p.filter_busy)
-                        .on_press_tx(move |d: &mut Dash, tx| {
-                            change_filter(d, remove.clone(), false, tx)
-                        })
-                        .build(k)
-                        .key(format!("remove-filter-{domain}")),
-                ),
-        );
-    }
-    form = form.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                TextInput::new(&p.filter_input)
-                    .label("Website domain")
-                    .placeholder("example.com")
-                    .width(None)
-                    .disabled(p.filter_busy || p.filters.is_none())
-                    .invalid(p.filter_error.is_some())
-                    .on_edit(|d: &mut Dash| &mut d.settings.filter_input)
-                    .on_submit(|d: &mut Dash, tx| {
-                        change_filter(d, d.settings.filter_input.text.clone(), true, tx)
-                    })
-                    .build(k)
-                    .grow(1.0)
-                    .key("filter-input"),
-            )
-            .child(
-                Button::new("Add")
-                    .disabled(
-                        p.filter_busy
-                            || p.filters.is_none()
-                            || p.filter_input.text.trim().is_empty(),
-                    )
-                    .on_press_tx(|d: &mut Dash, tx| {
-                        change_filter(d, d.settings.filter_input.text.clone(), true, tx)
-                    })
-                    .build(k)
-                    .key("add-filter"),
-            ),
-    );
-    if let Some(error) = &p.filter_error {
-        form = form.child(
-            text(error)
-                .key("filter-problem")
-                .role("alert")
-                .font(font::BODY)
-                .color(k.c.danger.fg)
-                .wrap()
-                .w_full(),
-        );
+                .hover(page.hover)
+                .on_press_tx(move |d: &mut Dash, tx| {
+                    d.settings.section = section;
+                    d.settings.breaks_picking = None;
+                    tx.scroll_to_y("settings-body", 0.0);
+                })
+        });
     }
     let card = col()
         .key("settings")
         .role("dialog")
         .label("Settings")
         .w(500.0)
+        .max_h(520.0)
         .radius(14.0)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_weak)
@@ -1183,9 +1242,12 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                 .pt(20.0)
                 .pb(18.0),
         )
+        .child(row().px(22.0).pb(18.0).child(sections))
         .child(
             col()
                 .key("settings-body")
+                .shrink()
+                .min_h(0.0)
                 .w_full()
                 .max_h(420.0)
                 .scroll(rune::ScrollSpec {
