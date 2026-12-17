@@ -53,7 +53,6 @@ done
 
 # Look-away snapshots use the opaque Linux ground on both platforms; native blur needs a live overlay.
 "$dwell" --demo --window look-away --size 1440x900 --scene dark --theme dark --snap "$shots/look-away-demo.png"
-"$dwell" --demo --window look-away --size 1440x900 --scene light --theme light --snap "$shots/look-away-light-demo.png"
 "$dwell" --demo --scene settings-breaks --theme light --snap "$shots/settings-breaks-light-demo.png"
 
 "$dwell" --demo --scene settings-on --theme dark --size 720x560 --snap "$shots/settings-on-small-demo.png"
@@ -61,6 +60,6 @@ done
 
 "$dwell" --demo --scene settings-general-mac --theme dark --size 720x560 --snap "$shots/settings-general-small-demo.png"
 
-for scene in long reduced gnome; do
+for scene in long ten-minutes reduced gnome; do
   "$dwell" --demo --window look-away --size 1440x900 --scene "$scene" --theme dark --snap "$shots/look-away-$scene-demo.png"
 done

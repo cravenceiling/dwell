@@ -385,6 +385,7 @@ mod tests {
             icons: icons::Seeds::default(),
             sync: Mutex::default(),
             breaks: Mutex::default(),
+            break_count: Default::default(),
             ui: OnceLock::new(),
         })
     }

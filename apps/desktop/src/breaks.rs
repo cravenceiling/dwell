@@ -16,7 +16,7 @@ pub enum State {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    Show { until_ms: i64 },
+    Show { until_ms: i64, break_ms: i64 },
     Hide,
 }
 
@@ -117,7 +117,10 @@ impl Breaks {
             State::Counting { since_ms } if now - since_ms >= self.config.every_ms => {
                 let until_ms = now + self.config.break_ms;
                 self.state = State::Breaking { until_ms };
-                return Some(Action::Show { until_ms });
+                return Some(Action::Show {
+                    until_ms,
+                    break_ms: self.config.break_ms,
+                });
             }
             State::Breaking { until_ms } if now < until_ms - self.config.break_ms => {
                 self.state = State::Counting { since_ms: now };
@@ -166,7 +169,8 @@ mod tests {
         assert_eq!(
             b.tick(1_200_000),
             Some(Action::Show {
-                until_ms: 1_220_000
+                until_ms: 1_220_000,
+                break_ms: 20_000
             })
         );
         present(&mut b, 1_200_000, 1_220_000);
@@ -175,10 +179,28 @@ mod tests {
         assert_eq!(
             b.tick(2_420_000),
             Some(Action::Show {
-                until_ms: 2_440_000
+                until_ms: 2_440_000,
+                break_ms: 20_000
             })
         );
     }
+    #[test]
+    fn show_carries_the_running_break_length() {
+        let mut b = Breaks::new(BreakReminder {
+            enabled: true,
+            every_ms: 1_200_000,
+            break_ms: 600_000,
+        });
+        present(&mut b, 0, 1_200_000);
+        assert_eq!(
+            b.tick(1_200_000),
+            Some(Action::Show {
+                until_ms: 1_800_000,
+                break_ms: 600_000
+            })
+        );
+    }
+
     #[test]
     fn away_restarts_interval() {
         let mut b = enabled();
@@ -189,7 +211,8 @@ mod tests {
         assert_eq!(
             b.tick(2_200_000),
             Some(Action::Show {
-                until_ms: 2_220_000
+                until_ms: 2_220_000,
+                break_ms: 20_000
             })
         );
     }
@@ -204,7 +227,8 @@ mod tests {
         assert_eq!(
             b.tick(2_405_000),
             Some(Action::Show {
-                until_ms: 2_425_000
+                until_ms: 2_425_000,
+                break_ms: 20_000
             })
         );
     }
@@ -219,7 +243,13 @@ mod tests {
             b.seen(600_000, Seen::Paused);
             present(&mut b, resume, due);
             assert_eq!(b.tick(due - 1), None);
-            assert_eq!(b.tick(due), Some(Action::Show { until_ms: until }));
+            assert_eq!(
+                b.tick(due),
+                Some(Action::Show {
+                    until_ms: until,
+                    break_ms: 20_000
+                })
+            );
         }
     }
     #[test]
@@ -233,7 +263,8 @@ mod tests {
         assert_eq!(
             b.tick(2_500_000),
             Some(Action::Show {
-                until_ms: 2_520_000
+                until_ms: 2_520_000,
+                break_ms: 20_000
             })
         );
     }
@@ -247,7 +278,8 @@ mod tests {
         assert_eq!(
             b.tick(2_500_000),
             Some(Action::Show {
-                until_ms: 2_520_000
+                until_ms: 2_520_000,
+                break_ms: 20_000
             })
         );
         let mut b = enabled();
@@ -257,7 +289,8 @@ mod tests {
         assert_eq!(
             b.tick(1_600_000),
             Some(Action::Show {
-                until_ms: 1_620_000
+                until_ms: 1_620_000,
+                break_ms: 20_000
             })
         );
     }
@@ -268,7 +301,8 @@ mod tests {
         assert_eq!(
             b.tick(4_800_000),
             Some(Action::Show {
-                until_ms: 4_820_000
+                until_ms: 4_820_000,
+                break_ms: 20_000
             })
         );
         assert_eq!(b.tick(4_800_000), None);
@@ -284,7 +318,8 @@ mod tests {
         assert_eq!(
             b.tick(2_400_000),
             Some(Action::Show {
-                until_ms: 2_420_000
+                until_ms: 2_420_000,
+                break_ms: 20_000
             })
         );
     }
@@ -295,7 +330,8 @@ mod tests {
         assert_eq!(
             b.tick(1_200_000),
             Some(Action::Show {
-                until_ms: 1_220_000
+                until_ms: 1_220_000,
+                break_ms: 20_000
             })
         );
         assert_eq!(b.tick(1_199_999), Some(Action::Hide));

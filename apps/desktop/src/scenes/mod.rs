@@ -64,8 +64,8 @@ pub const FATAL: Scenes<Fatal> = &[
 
 pub const LOOK_AWAY: Scenes<crate::ui::look_away::LookAway> = &[
     ("dark", look_away::dark),
-    ("light", look_away::dark),
     ("long", look_away::long),
+    ("ten-minutes", look_away::ten_minutes),
     ("reduced", look_away::reduced),
     ("gnome", look_away::gnome),
 ];

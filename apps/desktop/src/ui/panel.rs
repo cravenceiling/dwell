@@ -303,6 +303,7 @@ mod tests {
             icons: icons::Seeds::default(),
             sync: Mutex::default(),
             breaks: Mutex::default(),
+            break_count: Default::default(),
             ui: OnceLock::new(),
         };
         let summary = summary(&shared, jiff::civil::date(2026, 10, 28)).unwrap();
@@ -328,6 +329,7 @@ mod tests {
                 icons: icons::Seeds::default(),
                 sync: Mutex::default(),
                 breaks: Mutex::default(),
+                break_count: Default::default(),
                 ui: OnceLock::new(),
             });
             let mut panel = Panel::new(shared);

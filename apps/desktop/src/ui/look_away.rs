@@ -1,4 +1,4 @@
-use crate::app::Shared;
+use crate::{app::Shared, breaks::Action};
 use rune::{
     Color, Cx, Cycle, El, Key, KeyEvent, LineCap, Path, Shape, SystemMaterial, TextStyle,
     Transition, Tx, col, el, row, text,
@@ -12,12 +12,27 @@ pub struct LookAway {
     /// Cleared on hide so the countdown freezes through the fade-out instead of jumping to 0:00.
     pub ticking: bool,
     pub total_ms: i64,
+    pub tip_index: usize,
     pub keys: bool,
     pub force_reduced: bool,
     pub shared: Arc<Shared>,
 }
 
 impl LookAway {
+    pub fn break_action(&mut self, action: Action, tip_index: usize, now_ms: i64, tx: &mut Tx) {
+        match action {
+            Action::Show { until_ms, break_ms } => {
+                self.until_ms = until_ms;
+                self.total_ms = break_ms;
+                self.tip_index = tip_index;
+                self.now_ms = now_ms;
+                self.ticking = true;
+                tx.wake_after(Duration::from_secs(1));
+            }
+            Action::Hide => self.ticking = false,
+        }
+    }
+
     pub fn skip(&mut self) {
         let mut breaks = self.shared.breaks.lock().unwrap();
         self.shared
@@ -103,6 +118,10 @@ pub const TIPS: &[&str] = &[
     "Plant both feet flat on the floor.",
 ];
 
+fn ring_fraction(left_ms: i64, total_ms: i64) -> f32 {
+    (left_ms as f32 / total_ms.max(1) as f32).clamp(0.0, 1.0)
+}
+
 fn circle(color: Color) -> Shape {
     let (c, r, k) = (
         RING / 2.0,
@@ -120,12 +139,19 @@ fn circle(color: Color) -> Shape {
 
 pub fn view(s: &LookAway, cx: &mut Cx<LookAway>) -> El {
     cx.reduced_motion(s.force_reduced || cx.system_reduced_motion());
-    let seconds = ((s.until_ms - s.now_ms).max(0) + 999) / 1000;
+    let seconds = (((s.until_ms - s.now_ms).max(0) + 999) / 1000).max(1);
     let long = seconds >= 60;
     let count = if long {
         format!("{}:{:02}", seconds / 60, seconds % 60)
     } else {
         seconds.to_string()
+    };
+    let numeral_size = if count.len() >= 5 {
+        80.0
+    } else if long {
+        96.0
+    } else {
+        120.0
     };
     let unit = if long {
         "LEFT"
@@ -139,10 +165,7 @@ pub fn view(s: &LookAway, cx: &mut Cx<LookAway>) -> El {
         .key("break-ring")
         .absolute(0.0, 0.0)
         .size(RING, RING)
-        .shape(circle(PINK).trimmed(
-            0.0,
-            (seconds as f32 * 1000.0 / s.total_ms.max(1) as f32).clamp(0.0, 1.0),
-        ));
+        .shape(circle(PINK).trimmed(0.0, ring_fraction(seconds * 1000, s.total_ms)));
     let transition = if cx.is_reduced_motion() {
         Transition::opacity()
     } else {
@@ -154,7 +177,14 @@ pub fn view(s: &LookAway, cx: &mut Cx<LookAway>) -> El {
         .system_material(SystemMaterial::Popover)
         .fill(INK)
         .role("dialog")
-        .label(format!("Look away. {seconds} seconds left."));
+        .label(if long {
+            format!("Look away. {count} left.")
+        } else {
+            format!(
+                "Look away. {seconds} {} left.",
+                if seconds == 1 { "second" } else { "seconds" }
+            )
+        });
     #[cfg(target_os = "macos")]
     let root = root.child(
         el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -166,7 +196,7 @@ pub fn view(s: &LookAway, cx: &mut Cx<LookAway>) -> El {
         .label("Skip break")
         .h(40.0)
         .pl(18.0)
-        .pr(8.0)
+        .pr(if s.keys { 8.0 } else { 18.0 })
         .gap(12.0)
         .items_center()
         .radius(20.0)
@@ -268,14 +298,11 @@ pub fn view(s: &LookAway, cx: &mut Cx<LookAway>) -> El {
                                         text(count)
                                             .key("break-countdown")
                                             .font(
-                                                TextStyle::new(
-                                                    if long { 96.0 } else { 120.0 },
-                                                    250.0,
-                                                )
-                                                .family(FONT)
-                                                .lh(if long { 96.0 } else { 120.0 })
-                                                .tracking(-3.0)
-                                                .features("'tnum' 1"),
+                                                TextStyle::new(numeral_size, 250.0)
+                                                    .family(FONT)
+                                                    .lh(numeral_size)
+                                                    .tracking(-3.0)
+                                                    .features("'tnum' 1"),
                                             )
                                             .color(Color::WHITE),
                                     )
@@ -304,7 +331,7 @@ pub fn view(s: &LookAway, cx: &mut Cx<LookAway>) -> El {
                         .mt(36.0),
                     )
                     .child(
-                        text(TIPS[(s.until_ms / 1000) as usize % TIPS.len()])
+                        text(TIPS[s.tip_index])
                             .key("break-tip")
                             .font(TextStyle::new(17.0, 500.0).family(FONT))
                             .color(Color::WHITE.alpha(0.80))
@@ -332,7 +359,21 @@ mod tests {
     use rune::{Env, Runtime};
 
     #[test]
-    fn countdown_skip_and_escape() {
+    fn ring_fractions() {
+        for (left, total, expected) in [
+            (20_000, 20_000, 1.0),
+            (15_000, 20_000, 0.75),
+            (1_000, 20_000, 0.05),
+            (0, 20_000, 0.0),
+            (-1, 20_000, 0.0),
+            (30_000, 20_000, 1.0),
+            (0, 0, 0.0),
+        ] {
+            assert_eq!(ring_fraction(left, total), expected);
+        }
+    }
+
+    fn runtime() -> Runtime<LookAway> {
         let shared = Arc::new(Shared {
             store: Arc::new(Demo::new()),
             demo: true,
@@ -340,14 +381,16 @@ mod tests {
             icons: Default::default(),
             sync: Default::default(),
             breaks: Default::default(),
+            break_count: Default::default(),
             ui: Default::default(),
         });
-        let mut rt = Runtime::new(
+        Runtime::new(
             LookAway {
                 until_ms: 15_000,
                 now_ms: 0,
                 ticking: true,
                 total_ms: 20_000,
+                tip_index: 0,
                 keys: true,
                 force_reduced: false,
                 shared: shared.clone(),
@@ -355,7 +398,97 @@ mod tests {
             view,
             (960.0, 600.0),
             Env::new(true, 1.0),
+        )
+    }
+
+    #[test]
+    fn consecutive_breaks_rotate_tips_and_carry_duration() {
+        let mut rt = runtime();
+        let shared = rt.state.shared.clone();
+        let mut breaks = Breaks::new(dwell_core::BreakReminder {
+            enabled: true,
+            ..Default::default()
+        });
+        let mut tips = Vec::new();
+        for (start, due, until) in [(0, 1_200_000, 1_220_000), (1_220_000, 2_420_000, 2_440_000)] {
+            for now in (start..=due).step_by(5_000) {
+                breaks.seen(now, Seen::Present);
+            }
+            let Action::Show { until_ms, break_ms } = breaks.tick(due).unwrap() else {
+                panic!("break must show")
+            };
+            assert_eq!(until_ms, until);
+            shared.break_action(Some(Action::Show { until_ms, break_ms }));
+            let tip_index = (shared
+                .break_count
+                .load(std::sync::atomic::Ordering::Relaxed)
+                - 1)
+                % TIPS.len();
+            rt.update(|s, tx| {
+                s.break_action(Action::Show { until_ms, break_ms }, tip_index, due, tx)
+            });
+            rt.frame(1.0);
+            tips.push(
+                rt.elements()
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("break-tip"))
+                    .unwrap()
+                    .text
+                    .clone()
+                    .unwrap(),
+            );
+            breaks.seen(until_ms, Seen::Present);
+            assert_eq!(breaks.tick(until_ms), Some(Action::Hide));
+        }
+        assert_eq!(tips, [TIPS[0], TIPS[1]]);
+        rt.update(|s, tx| {
+            s.break_action(
+                Action::Show {
+                    until_ms: 600_000,
+                    break_ms: 600_000,
+                },
+                0,
+                0,
+                tx,
+            )
+        });
+        assert_eq!(rt.state.total_ms, 600_000);
+        assert_eq!(rt.state.until_ms, 600_000);
+        rt.frame(1.0);
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("break-countdown"))
+                .unwrap()
+                .text
+                .as_deref(),
+            Some("10:00")
         );
+        let elements = rt.elements();
+        let count = elements
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("break-countdown"))
+            .unwrap();
+        assert!(
+            count.rect[2] < RING - STROKE * 2.0,
+            "10:00 must fit inside the ring: {:?}",
+            count.rect
+        );
+        assert_eq!(
+            elements
+                .iter()
+                .find(|e| e.role == "dialog")
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("Look away. 10:00 left.")
+        );
+    }
+
+    #[test]
+    fn countdown_skip_and_escape() {
+        let mut rt = runtime();
+        let shared = rt.state.shared.clone();
         rt.on_key = Some(LookAway::on_key);
         rt.frame(0.0);
         assert_eq!(
@@ -374,7 +507,7 @@ mod tests {
                 .unwrap()
                 .text
                 .as_deref(),
-            Some(TIPS[15 % TIPS.len()])
+            Some(TIPS[0])
         );
         rt.update(|s, _| {
             s.now_ms = 1_000;
@@ -387,7 +520,7 @@ mod tests {
                 .unwrap()
                 .text
                 .as_deref(),
-            Some(TIPS[15 % TIPS.len()])
+            Some(TIPS[0])
         );
         rt.update(|s, _| {
             s.until_ms = 90_000;
@@ -428,15 +561,28 @@ mod tests {
                 .as_deref(),
             Some("SECOND")
         );
+        assert!(rt.find("break-escape").is_none());
         assert_eq!(
             rt.elements()
                 .iter()
-                .find(|e| !e.exiting && e.key.as_deref() == Some("break-ring"))
+                .find(|e| e.role == "dialog")
                 .unwrap()
-                .live_intent,
-            0
+                .label
+                .as_deref(),
+            Some("Look away. 1 second left.")
         );
-        assert!(rt.find("break-escape").is_none());
+        rt.update(|s, _| s.now_ms = 90_100);
+        rt.frame(1.0);
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("break-countdown"))
+                .unwrap()
+                .text
+                .as_deref(),
+            Some("1")
+        );
+
         let start = || {
             let mut breaks = Breaks::new(dwell_core::BreakReminder {
                 enabled: true,
@@ -448,7 +594,8 @@ mod tests {
             assert_eq!(
                 breaks.tick(1_200_000),
                 Some(Action::Show {
-                    until_ms: 1_220_000
+                    until_ms: 1_220_000,
+                    break_ms: 20_000
                 })
             );
             *shared.breaks.lock().unwrap() = breaks;

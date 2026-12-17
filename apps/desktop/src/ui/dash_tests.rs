@@ -27,6 +27,7 @@ fn shared() -> Arc<Shared> {
         icons: Default::default(),
         sync: Mutex::default(),
         breaks: Mutex::default(),
+        break_count: Default::default(),
         ui: OnceLock::new(),
     })
 }
@@ -492,6 +493,7 @@ fn configured_runtime() -> Runtime<Dash> {
         icons: Default::default(),
         sync: Mutex::default(),
         breaks: Mutex::default(),
+        break_count: Default::default(),
         ui: OnceLock::new(),
     });
     let mut dash = Dash::new(shared, date(2026, 10, 28));

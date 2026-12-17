@@ -11,6 +11,7 @@ fn runtime(scene: fn(&mut Dash), dark: bool) -> Runtime<Dash> {
         icons: icons::Seeds::default(),
         sync: Mutex::default(),
         breaks: Mutex::default(),
+        break_count: Default::default(),
         ui: OnceLock::new(),
     });
     let mut d = Dash::new(shared, jiff::civil::date(2026, 10, 28));
@@ -363,6 +364,7 @@ fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
             icons: icons::Seeds::default(),
             sync: Mutex::default(),
             breaks: Mutex::default(),
+            break_count: Default::default(),
             ui: OnceLock::new(),
         });
         let d = Dash::new(shared, jiff::civil::date(2026, 10, 28));
@@ -504,6 +506,7 @@ fn a_filter_load_failure_keeps_sync_settings_and_has_its_own_message() {
         icons: icons::Seeds::default(),
         sync: Mutex::default(),
         breaks: Mutex::default(),
+        break_count: Default::default(),
         ui: OnceLock::new(),
     });
     let dash = Dash::new(shared, jiff::civil::date(2026, 10, 28));

@@ -7,6 +7,7 @@ pub fn dark(s: &mut LookAway) {
     s.total_ms = 20_000;
     s.ticking = false;
     s.keys = true;
+    s.tip_index = 0;
 }
 
 pub fn long(s: &mut LookAway) {
@@ -24,4 +25,11 @@ pub fn reduced(s: &mut LookAway) {
 pub fn gnome(s: &mut LookAway) {
     dark(s);
     s.keys = false;
+}
+
+pub fn ten_minutes(s: &mut LookAway) {
+    dark(s);
+    s.until_ms = 600_000;
+    s.now_ms = 0;
+    s.total_ms = 600_000;
 }

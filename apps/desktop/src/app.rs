@@ -17,7 +17,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rune::{App, AppHandle, AppSpec, Chord, Key, RunOptions, WindowSpec};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -47,6 +47,7 @@ pub struct Shared {
     /// The one source of truth for sync status.
     pub sync: Mutex<SyncState>,
     pub breaks: Mutex<Breaks>,
+    pub break_count: AtomicUsize,
     /// Set once the windows exist, before the loop starts.
     pub ui: OnceLock<Handles>,
 }
@@ -63,13 +64,18 @@ impl Shared {
         let Some(action) = action else {
             return;
         };
+        let tip_index = if matches!(action, Action::Show { .. }) {
+            self.break_count.fetch_add(1, Ordering::Relaxed) % look_away::TIPS.len()
+        } else {
+            0
+        };
         let Some(ui) = self.ui.get() else {
             return;
         };
         ui.dash.update_if(move |d, _| {
             let ui = d.shared.ui.get().unwrap();
             match action {
-                Action::Show { until_ms } => {
+                Action::Show { .. } => {
                     #[cfg(target_os = "macos")]
                     let assignments = {
                         let displays = crate::break_displays::current();
@@ -80,13 +86,12 @@ impl Shared {
                         }
                         crate::break_displays::assign(pool_size, &displays)
                     };
-                    let total_ms = d.shared.store.break_reminder().unwrap_or_default().break_ms;
                     let now_ms = platform::now_ms();
                     for (index, overlay) in ui.look_away.get().into_iter().flatten().enumerate() {
                         #[cfg(target_os = "macos")]
                         {
                             let Some(id) = assignments[index] else {
-                                overlay.update(|s, _| s.ticking = false);
+                                overlay.update(|s, tx| s.break_action(Action::Hide, 0, 0, tx));
                                 overlay.hide();
                                 continue;
                             };
@@ -95,11 +100,7 @@ impl Shared {
                             ));
                         }
                         overlay.update(move |s, tx| {
-                            s.until_ms = until_ms;
-                            s.now_ms = now_ms;
-                            s.total_ms = total_ms;
-                            s.ticking = true;
-                            tx.wake_after(Duration::from_secs(1));
+                            s.break_action(action, tip_index, now_ms, tx);
                         });
                         overlay.fade_in(Duration::from_millis(300));
                         if index == 0 {
@@ -109,7 +110,7 @@ impl Shared {
                 }
                 Action::Hide => {
                     for overlay in ui.look_away.get().into_iter().flatten() {
-                        overlay.update(|s, _| s.ticking = false);
+                        overlay.update(|s, tx| s.break_action(Action::Hide, 0, 0, tx));
                         overlay.fade_out(Duration::from_millis(400));
                     }
                 }
@@ -272,6 +273,7 @@ pub fn run(opts: Opts) -> ExitCode {
             now_ms: 0,
             ticking: false,
             total_ms: 20_000,
+            tip_index: 0,
             keys: true,
             force_reduced: false,
             shared: late.get().unwrap().clone(),
@@ -356,6 +358,7 @@ pub fn run(opts: Opts) -> ExitCode {
         icons: icons::Seeds::default(),
         sync: Mutex::default(),
         breaks: Mutex::new(Breaks::new(config)),
+        break_count: AtomicUsize::default(),
         ui: OnceLock::new(),
     });
     let _ = shared.ui.set(handles);
@@ -540,12 +543,14 @@ pub fn run(opts: Opts) -> ExitCode {
                             })
                             .on_key(LookAway::on_key)
                             .poll(LookAway::poll)
+                            .animate_reveal()
                             .release_gpu_when_hidden(),
                         LookAway {
                             until_ms: 0,
                             now_ms: 0,
                             ticking: false,
                             total_ms: 0,
+                            tip_index: 0,
                             keys: !gnome
                                 && (cfg!(target_os = "macos")
                                     || std::env::var("XDG_SESSION_TYPE").as_deref()
