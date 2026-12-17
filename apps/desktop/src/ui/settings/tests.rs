@@ -143,7 +143,7 @@ fn cancel_join_retains_text_and_error() {
             .as_mut()
             .unwrap()
             .replace_text("retained-code");
-        d.settings.error = Some("That sync code isn't valid.".into());
+        d.settings.error = Some((Section::Sync, "That sync code isn't valid.".into()));
     });
     rt.frame(0.0);
     click(&mut rt, "cancel-join");
@@ -154,7 +154,11 @@ fn cancel_join_retains_text_and_error() {
         "retained-code"
     );
     assert_eq!(
-        rt.state.settings.error.as_deref(),
+        rt.state
+            .settings
+            .error
+            .as_ref()
+            .map(|(_, error)| error.as_str()),
         Some("That sync code isn't valid.")
     );
 }
@@ -370,7 +374,14 @@ fn failed_load_stops_loading_and_a_later_load_clears_its_error() {
         let mut rt = Runtime::new(d, render, (720.0, 560.0), Env::new(true, 1.0));
         rt.update(|d, tx| open(d, Section::General, tx));
         rt.frame(0.0);
-        assert!(rt.state.settings.error.is_some(), "the first load fails");
+        assert_eq!(
+            rt.state.settings.error.as_ref().unwrap().0,
+            if fail_breaks {
+                Section::General
+            } else {
+                Section::Sync
+            },
+        );
         assert!(!rt.state.settings.working);
         assert_eq!(rt.state.settings.config.is_some(), fail_breaks);
         assert_eq!(rt.state.settings.breaks.is_some(), !fail_breaks);
@@ -1001,4 +1012,205 @@ fn reopening_selects_general_or_the_requested_sync_section() {
         .find(|e| e.key.as_deref() == Some("masked-code"))
         .unwrap();
     assert_eq!(code.rect, code.visible);
+}
+
+fn assert_visible(rt: &Runtime<Dash>, key: &str) {
+    let control = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap();
+    assert_eq!(control.rect, control.visible, "{key}: {control:?}");
+}
+
+fn scroll_body_to_end(rt: &mut Runtime<Dash>) {
+    let (x, y) = rt.find("settings-body").unwrap();
+    rt.wheel(x, y, -2000.0);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn switching_sections_reveals_the_top_control_after_scrolling() {
+    let mut rt = runtime(on, true);
+    rt.update(|d, _| {
+        d.settings.filters = Some((0..20).map(|i| format!("site{i}.example.com")).collect())
+    });
+    click(&mut rt, "settings-sync");
+    scroll_body_to_end(&mut rt);
+    let status = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("sync-status"))
+        .unwrap();
+    assert_ne!(status.rect, status.visible);
+    click(&mut rt, "settings-hidden-sites");
+    assert_visible(&rt, "filter-site0.example.com");
+    scroll_body_to_end(&mut rt);
+    click(&mut rt, "settings-sync");
+    assert_visible(&rt, "sync-status");
+}
+
+#[test]
+fn reopening_a_scrolled_section_reveals_its_top_control() {
+    let mut rt = runtime(on, true);
+    click(&mut rt, "settings-sync");
+    scroll_body_to_end(&mut rt);
+    click(&mut rt, "settings-done");
+    rt.update(|d, tx| open(d, Section::Sync, tx));
+    rt.frame(0.0);
+    assert_visible(&rt, "sync-status");
+}
+
+#[test]
+fn opening_an_open_overlay_preserves_section_and_scroll() {
+    for section in [Section::Sync, Section::HiddenSites] {
+        let mut rt = runtime(on, true);
+        rt.update(|d, _| {
+            d.settings.section = section;
+            d.settings.filters = Some((0..20).map(|i| format!("site{i}.example.com")).collect());
+        });
+        rt.frame(0.0);
+        scroll_body_to_end(&mut rt);
+        let key = if section == Section::Sync {
+            "sync-status"
+        } else {
+            "filter-site0.example.com"
+        };
+        let before = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap()
+            .rect;
+        rt.update(|d, tx| open(d, Section::General, tx));
+        rt.frame(0.0);
+        assert_eq!(rt.state.settings.section, section);
+        let after = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap()
+            .rect;
+        assert_eq!(before, after);
+    }
+}
+
+#[test]
+fn filter_error_keeps_the_scrolled_input_and_problem_visible() {
+    let mut rt = runtime(off, true);
+    rt.update(|d, _| {
+        d.settings.section = Section::HiddenSites;
+        d.settings.filters = Some((0..20).map(|i| format!("site{i}.example.com")).collect());
+        d.settings.filter_input.replace_text("cats");
+    });
+    rt.frame(0.0);
+    scroll_body_to_end(&mut rt);
+    assert_visible(&rt, "filter-input");
+    click(&mut rt, "add-filter");
+    assert_visible(&rt, "filter-input");
+    assert_visible(&rt, "filter-problem");
+    assert_eq!(rt.state.settings.section, Section::HiddenSites);
+}
+
+#[test]
+fn section_tabs_keep_the_same_rect_for_every_section() {
+    let mut rt = runtime(on, true);
+    let rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings-sections"))
+        .unwrap()
+        .rect;
+    for key in ["settings-sync", "settings-hidden-sites", "settings-general"] {
+        click(&mut rt, key);
+        assert_eq!(
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("settings-sections"))
+                .unwrap()
+                .rect,
+            rect
+        );
+    }
+    let card = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings"))
+        .unwrap();
+    assert_eq!(card.rect[3], 520.0);
+}
+
+#[test]
+fn switching_sections_closes_the_break_preset() {
+    let mut rt = runtime(
+        |d| {
+            off(d);
+            d.settings.breaks.as_mut().unwrap().enabled = true;
+            d.settings.section = Section::Sync;
+            d.settings.breaks_picking = Some(true);
+        },
+        true,
+    );
+    click(&mut rt, "settings-general");
+    assert_eq!(rt.state.settings.section, Section::General);
+    assert_eq!(rt.state.settings.breaks_picking, None);
+    assert!(rt.find("option0").is_none());
+}
+
+#[test]
+fn general_shows_loading_until_breaks_arrive() {
+    let mut rt = runtime(off, true);
+    rt.update(|d, _| {
+        d.settings.breaks = None;
+        d.settings.working = true;
+    });
+    rt.frame(0.0);
+    assert_visible(&rt, "general-loading");
+    rt.update(|d, _| d.settings.breaks = Some(Default::default()));
+    rt.frame(0.0);
+    assert!(rt.find("general-loading").is_none());
+    assert_visible(&rt, "break-reminder");
+}
+
+#[test]
+fn errors_stay_in_their_section_and_fresh_open_clears_them_and_confirm_off() {
+    let mut rt = runtime(on, true);
+    rt.update(|d, _| d.settings.error = Some((Section::Sync, "Could not join.".into())));
+    rt.frame(0.0);
+    assert!(rt.find("settings-error").is_none());
+    click(&mut rt, "settings-sync");
+    assert!(rt.find("settings-error").is_some());
+    click(&mut rt, "settings-hidden-sites");
+    assert!(rt.find("settings-error").is_none());
+    rt.update(|d, tx| {
+        d.overlay = Overlay::None;
+        d.settings.confirm_off = true;
+        d.settings.filter_error = Some("Old error".into());
+        open(d, Section::General, tx);
+    });
+    rt.frame(0.0);
+    assert!(rt.state.settings.error.is_none());
+    assert!(rt.state.settings.filter_error.is_none());
+    assert!(rt.find("confirm-off").is_none());
+}
+
+#[test]
+fn settings_card_fits_the_window_with_twenty_point_margins() {
+    let mut rt = runtime(on, true);
+    for (height, expected) in [(400.0, 360.0), (560.0, 520.0), (800.0, 520.0)] {
+        rt.set_viewport((720.0, height), 1.0);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let card = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("settings"))
+            .unwrap();
+        assert_eq!(card.rect[3], expected);
+        assert_eq!(card.rect[1], (height - expected) / 2.0);
+        assert_visible(&rt, "settings-done");
+    }
 }

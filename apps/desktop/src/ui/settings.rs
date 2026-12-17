@@ -24,7 +24,7 @@ pub struct Prefs {
     pub join: Option<TextEdit>,
     pub join_draft: String,
     pub working: bool,
-    pub error: Option<String>,
+    pub error: Option<(Section, String)>,
     pub reveal_code: bool,
     pub show_qr: bool,
     pub relay_expanded: bool,
@@ -115,11 +115,16 @@ impl Prefs {
 
 /// Every way into Settings goes through here, so it never shows before the saved state.
 pub fn open(d: &mut Dash, section: Section, tx: &mut Tx) {
-    d.settings.section = section;
-    d.settings.breaks_picking = None;
-    tx.scroll_to_y("settings-body", 0.0);
+    if d.overlay != Overlay::Settings {
+        d.settings.section = section;
+        d.settings.breaks_picking = None;
+        d.settings.error = None;
+        d.settings.filter_error = None;
+        tx.scroll_to_y("settings-body", 0.0);
+    }
     d.overlay = Overlay::Settings;
     d.settings.show_qr = false;
+    d.settings.confirm_off = false;
     load(d, tx);
 }
 
@@ -166,12 +171,12 @@ pub fn load(d: &mut Dash, tx: &mut Tx) {
                 d.settings.apply_config(config);
                 sync::broadcast(&d.shared);
             }
-            Err(error) => d.settings.error = Some(error),
+            Err(error) => d.settings.error = Some((Section::Sync, error)),
         }
         match breaks {
             _ if d.settings.breaks.is_some() => {}
             Ok(breaks) => d.settings.breaks = Some(breaks),
-            Err(error) => d.settings.error = Some(error),
+            Err(error) => d.settings.error = Some((Section::General, error)),
         }
         match filters {
             Ok(filters) => {
@@ -213,7 +218,7 @@ fn save_breaks(d: &mut Dash, config: BreakReminder, tx: &mut Tx) {
                 let mut breaks = d.shared.breaks.lock().unwrap();
                 d.shared.break_action(breaks.configure(config));
             }
-            Err(error) => d.settings.error = Some(error),
+            Err(error) => d.settings.error = Some((Section::General, error)),
         }
         true
     };
@@ -261,11 +266,16 @@ pub fn change_filter(d: &mut Dash, site: String, add: bool, tx: &mut Tx) {
                     }
                 }
                 Err(error) => {
+                    if d.overlay == Overlay::Settings {
+                        d.settings.section = Section::HiddenSites;
+                    } else {
+                        open(d, Section::HiddenSites, tx);
+                    }
                     d.settings.filter_error = Some(match error {
                         dwell_core::DwellError::InvalidArgument(message) => message,
                         error => crate::format::error("save hidden sites", &error),
                     });
-                    open(d, Section::HiddenSites, tx);
+                    tx.scroll_into_view("filter-problem");
                 }
             }
             true
@@ -400,7 +410,7 @@ fn act(d: &mut Dash, action: Action, tx: &mut Tx) {
                         sync::run(&d.shared, Trigger::Manual);
                     }
                 }
-                Err(error) => d.settings.error = Some(error),
+                Err(error) => d.settings.error = Some((Section::Sync, error)),
             }
             true
         };
@@ -427,7 +437,7 @@ fn act(d: &mut Dash, action: Action, tx: &mut Tx) {
                     d.settings.join = None;
                     d.settings.join_draft.clear();
                 }
-                Err(error) => d.settings.error = Some(error),
+                Err(error) => d.settings.error = Some((Section::Sync, error)),
             }
         })
     };
@@ -633,15 +643,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
     .radius(11.0);
     let mut form = col().w_full().gap(14.0);
     if p.section == Section::Sync {
-        form = form.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(text("Sync").font(font::TITLE).color(k.c.text_base))
-                .child(el().grow(1.0))
-                .child(status),
-        );
+        form = form.child(row().w_full().child(status));
         if loaded {
             if let Some(config) = config {
                 let mut code_row = row()
@@ -962,6 +964,14 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
         }
     }
     if p.section == Section::General {
+        if p.working && p.breaks.is_none() {
+            form = form.child(
+                Loader::new()
+                    .build(k)
+                    .key("general-loading")
+                    .label("Loading"),
+            );
+        }
         if let Some(auto) = &p.autostart {
             form = form.child(
                 row()
@@ -1170,7 +1180,9 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
             );
         }
     }
-    if let Some(error) = &p.error {
+    if let Some((section, error)) = &p.error
+        && *section == p.section
+    {
         form = form.child(
             text(error)
                 .key("settings-error")
@@ -1230,6 +1242,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
         .role("dialog")
         .label("Settings")
         .w(500.0)
+        .h_full()
         .max_h(520.0)
         .radius(14.0)
         .fill(k.c.layer_01)
@@ -1246,10 +1259,9 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
         .child(
             col()
                 .key("settings-body")
-                .shrink()
+                .grow(1.0)
                 .min_h(0.0)
                 .w_full()
-                .max_h(420.0)
                 .scroll(rune::ScrollSpec {
                     stick_bottom: false,
                 })
@@ -1269,6 +1281,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
         );
     let mut root = el()
         .key("settings-scrim")
+        .padding(20.0)
         .w_full()
         .h_full()
         .absolute(0.0, 0.0)
