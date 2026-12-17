@@ -34,14 +34,13 @@ pub fn init() {
         }
     }
     let default = std::panic::take_hook();
+    // The default hook already names the thread and prints the message; it
+    // only adds a backtrace when RUST_BACKTRACE is set.
     std::panic::set_hook(Box::new(move |info| {
-        let thread = std::thread::current();
-        eprintln!(
-            "dwell: panic on thread {}: {info}\n{}",
-            thread.name().unwrap_or("unnamed"),
-            std::backtrace::Backtrace::force_capture()
-        );
         default(info);
+        if std::env::var_os("RUST_BACKTRACE").is_none() {
+            eprintln!("{}", std::backtrace::Backtrace::force_capture());
+        }
     }));
     eprintln!("dwell: starting pid={}", std::process::id());
 }
