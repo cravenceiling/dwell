@@ -11,7 +11,7 @@ use crate::ui::treemap::{self, color};
 use crate::ui::{bg, details, goals, kit, settings, strip, week_view};
 use crate::{day, palette, stats, week};
 use rune::{
-    Chord, Color, Cx, El, Icon, Shadow, TextStyle, Transition, col, el, icon, oklch, row, text,
+    Chord, Color, Cx, El, Icon, Shadow, TextStyle, Transition, Tx, col, el, icon, oklch, row, text,
 };
 use rune_kit::{Button, ButtonVariant, Menu, MenuItem, Placement};
 use std::f32::consts::PI;
@@ -200,7 +200,7 @@ pub fn view(s: &Dash, cx: &mut Cx<Dash>) -> El {
                     .child(Button::new("Cancel").on_press(|d: &mut Dash| d.confirm_filter = None).build(k).key("cancel-filter"))
                     .child(Button::new("Never Record").variant(ButtonVariant::Danger)
                         .disabled(s.settings.filter_busy)
-                        .on_press_tx(move |d: &mut Dash, tx| settings::change_filter(d, format!("https://{domain}"), true, tx)).build(k)
+                        .on_press(move |d: &mut Dash, tx: &mut Tx| settings::change_filter(d, format!("https://{domain}"), true, tx)).build(k)
                         .fill(k.c.danger.bg).border(1.0, k.c.danger.border).key("confirm-hide-site")))));
     }
     rune_kit::root(base, overlays)
@@ -259,7 +259,7 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, leading: f32, layer: &mut Ve
         page,
     )
     .help(format!("Previous {unit} ({})", chord_label("mod+left")))
-    .on_press_tx(move |d: &mut Dash, tx| step(d, -1, tx));
+    .on_press(move |d: &mut Dash, tx: &mut Tx| step(d, -1, tx));
     let mut next = icon_button(
         &format!("{unit}-next"),
         &NEXT,
@@ -270,7 +270,7 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, leading: f32, layer: &mut Ve
     next = if at_today {
         next.disabled(true).opacity(0.3)
     } else {
-        next.on_press_tx(move |d: &mut Dash, tx| step(d, 1, tx))
+        next.on_press(move |d: &mut Dash, tx: &mut Tx| step(d, 1, tx))
     };
     let mut bar = row()
         .key("header")
@@ -294,7 +294,7 @@ fn header(s: &Dash, page: &Page, k: &rune_kit::Kit, leading: f32, layer: &mut Ve
         bar = bar.child(
             chip(&format!("{unit}-today"), label, page)
                 .ml(8.0)
-                .on_press_tx(move |d: &mut Dash, tx| step(d, back, tx)),
+                .on_press(move |d: &mut Dash, tx: &mut Tx| step(d, back, tx)),
         );
     }
     bar = bar.child(el().h_full().grow(1.0).window_drag());
@@ -377,7 +377,7 @@ fn mode_switch(mode: Mode, page: &Page) -> El {
         } else {
             seg.color(page.sub)
                 .hover(page.hover)
-                .on_press_tx(move |d: &mut Dash, tx| d.set_mode(this, tx))
+                .on_press(move |d: &mut Dash, tx: &mut Tx| d.set_mode(this, tx))
         }
     };
     row()
@@ -436,7 +436,7 @@ fn banner(message: &str, page: &Page) -> El {
                 .grow(1.0),
         )
         .child(
-            button("retry", "Try again", false, page).on_press_tx(|d: &mut Dash, tx| {
+            button("retry", "Try again", false, page).on_press(|d: &mut Dash, tx: &mut Tx| {
                 d.refresh(tx);
             }),
         )
@@ -541,7 +541,7 @@ fn crumbs(list: Vec<(&'static str, String, Option<Drill>)>, page: &Page) -> El {
                 .focus_return("map")
                 .color(page.sub)
                 .hover(page.hover)
-                .on_press_tx(move |d: &mut Dash, tx| d.drill_to(drill.clone(), tx)),
+                .on_press(move |d: &mut Dash, tx: &mut Tx| d.drill_to(drill.clone(), tx)),
             None => t.key(format!("{key}-current")).color(page.text),
         });
         if i < last {

@@ -136,29 +136,27 @@ impl PanelState {
         !visible && !just_dismissed
     }
 }
-pub fn panel_options(size: (f32, f32)) -> rune::ConfiguredWindowOptions {
+pub fn panel_options(size: (f32, f32)) -> rune::WindowOptions {
     use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
     let behavior = Behavior::CanJoinAllSpaces
         | Behavior::Stationary
         | Behavior::IgnoresCycle
         | Behavior::FullScreenAuxiliary
         | Behavior::CanJoinAllApplications;
-    rune::WindowOptions {
-        borderless: true,
-        transparent: true,
-        resizable: false,
-        always_on_top: true,
-        visible: false,
-        min_size: Some(size),
-        max_size: Some(size),
-        ..Default::default()
-    }
-    .macos(
-        rune::MacWindowOptions::default()
-            .corner_radius(12.0)
-            .nonactivating_panel(true)
-            .collection_behavior(behavior.bits()),
-    )
+    rune::WindowOptions::default()
+        .borderless(true)
+        .transparent(true)
+        .resizable(false)
+        .always_on_top(true)
+        .visible(false)
+        .min_size(size)
+        .max_size(size)
+        .macos(|native| {
+            native
+                .corner_radius(12.0)
+                .nonactivating_panel(true)
+                .collection_behavior(behavior.bits())
+        })
 }
 impl PanelState {
     pub fn toggle<S: 'static>(

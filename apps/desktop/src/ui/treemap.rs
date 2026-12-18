@@ -187,7 +187,7 @@ fn tile(s: &Dash, cell: &Cell, selected: bool, dark: bool) -> El {
                 d.hover_leave(change_id.clone(), tx);
             }
         });
-    t = t.on_press_tx(move |d: &mut Dash, tx| activate(d, &press_key, tx));
+    t = t.on_press(move |d: &mut Dash, tx: &mut Tx| activate(d, &press_key, tx));
     t = paint(t, look, cell.radius, hovered, dimmed, dark).focus_ring(2.0, -4.0, ink);
     let dur = duration(cell.total_ms);
     match cell.label {
@@ -257,7 +257,7 @@ fn header(s: &Dash, h: &crate::ui::cells::Header, selected: bool, page: &Page) -
         .hover(page.hover)
         .opacity(if dim { 0.55 } else { 1.0 })
         .transition(Transition::opacity())
-        .on_press_tx(move |d: &mut Dash, tx| activate(d, &press, tx))
+        .on_press(move |d: &mut Dash, tx: &mut Tx| activate(d, &press, tx))
         .child(
             text(h.name.clone())
                 .font(TextStyle::new(13.0, 650.0))

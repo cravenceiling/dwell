@@ -14,6 +14,9 @@ use jiff::{
 };
 use std::sync::Mutex;
 
+/// The day demo mode treats as today; the demo data is built around its week.
+pub const DAY: jiff::civil::Date = date(2026, 10, 28);
+
 pub struct Demo {
     pub breaks: Mutex<dwell_core::BreakReminder>,
     pub sync: Mutex<Option<SyncConfig>>,

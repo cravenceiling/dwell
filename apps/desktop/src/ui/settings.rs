@@ -677,7 +677,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                             } else {
                                 "Copy"
                             })
-                            .on_press_tx(copy)
+                            .on_press(copy)
                             .build(k)
                             .key("copy-code"),
                         )
@@ -833,7 +833,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                         form = form.child(
                             Button::new("Save Relay")
                                 .disabled(!valid_server(p) || p.working)
-                                .on_press_tx(|d: &mut Dash, tx| act(d, Action::Save, tx))
+                                .on_press(|d: &mut Dash, tx: &mut Tx| act(d, Action::Save, tx))
                                 .build(k)
                                 .key("save-server"),
                         );
@@ -915,7 +915,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                                 Button::new("Join")
                                     .variant(ButtonVariant::Submit)
                                     .disabled(join.text.trim().is_empty() || p.working)
-                                    .on_press_tx(|d: &mut Dash, tx| act(d, Action::Join, tx))
+                                    .on_press(|d: &mut Dash, tx: &mut Tx| act(d, Action::Join, tx))
                                     .build(k)
                                     .key("join")
                                     .default_button(),
@@ -938,7 +938,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                             Button::new("Create Sync Code")
                                 .variant(ButtonVariant::Submit)
                                 .disabled(p.working)
-                                .on_press_tx(|d: &mut Dash, tx| act(d, Action::Create, tx))
+                                .on_press(|d: &mut Dash, tx: &mut Tx| act(d, Action::Create, tx))
                                 .build(k)
                                 .key("create-code"),
                         ),
@@ -1126,7 +1126,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                     .child(
                         Button::new("Remove")
                             .disabled(p.filter_busy)
-                            .on_press_tx(move |d: &mut Dash, tx| {
+                            .on_press(move |d: &mut Dash, tx: &mut Tx| {
                                 change_filter(d, remove.clone(), false, tx)
                             })
                             .build(k)
@@ -1161,7 +1161,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                                 || p.filters.is_none()
                                 || p.filter_input.text.trim().is_empty(),
                         )
-                        .on_press_tx(|d: &mut Dash, tx| {
+                        .on_press(|d: &mut Dash, tx: &mut Tx| {
                             change_filter(d, d.settings.filter_input.text.clone(), true, tx)
                         })
                         .build(k)
@@ -1227,14 +1227,13 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
         sections = sections.child(if selected {
             crate::ui::dash_view::accent(segment).color(Color::WHITE)
         } else {
-            segment
-                .color(k.c.text_muted)
-                .hover(page.hover)
-                .on_press_tx(move |d: &mut Dash, tx| {
+            segment.color(k.c.text_muted).hover(page.hover).on_press(
+                move |d: &mut Dash, tx: &mut Tx| {
                     d.settings.section = section;
                     d.settings.breaks_picking = None;
                     tx.scroll_to_y("settings-body", 0.0);
-                })
+                },
+            )
         });
     }
     let card = col()
@@ -1368,7 +1367,7 @@ pub fn view(d: &Dash, k: &Kit, popups: &mut Vec<El>) -> El {
                 .child(row().w_full().gap(8.0).child(el().grow(1.0))
                     .child(Button::new("Cancel").on_press(|d: &mut Dash| d.settings.confirm_off = false).build(k).key("cancel-off"))
                     .child(Button::new("Turn Off Sync").variant(ButtonVariant::Danger)
-                        .on_press_tx(|d: &mut Dash, tx| act(d, Action::Off, tx)).build(k)
+                        .on_press(|d: &mut Dash, tx: &mut Tx| act(d, Action::Off, tx)).build(k)
                         .fill(k.c.danger.bg).border(1.0, k.c.danger.border).key("confirm-turn-off")))));
     }
     root

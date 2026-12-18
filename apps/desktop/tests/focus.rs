@@ -169,6 +169,7 @@ fn space_and_return_activate_the_focused_tile() {
     press(&mut rt, Key::Text(" ".into()));
     assert_eq!(rt.state.pressed, ["tile-b"], "Space presses via on_press");
     rt.state.drilled = None;
+    rt.invalidate();
     rt.frame(0.0);
     press(&mut rt, Key::Tab);
     press(&mut rt, Key::Right);

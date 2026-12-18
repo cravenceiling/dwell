@@ -10,7 +10,7 @@ use crate::ui::treemap::color;
 use crate::week::{self, GoalDay, GoalProgress, WeekItem, WeekReport};
 use dwell_core::GoalTarget;
 use jiff::civil::Date;
-use rune::{Align, Color, El, ScrollSpec, TextStyle, col, el, oklch, row, text};
+use rune::{Align, Color, El, ScrollSpec, TextStyle, Tx, col, el, oklch, row, text};
 
 /// The tallest bar. The total above it and the goal label sit in `HEADROOM` above that.
 const CHART_H: f32 = 150.0;
@@ -245,7 +245,7 @@ fn chart(today: Date, w: &WeekLoaded, page: &Page, t: &Tones, dark: bool) -> El 
                 })
                 .focusable(true)
                 .hover(page.hover)
-                .on_press_tx(move |dash: &mut Dash, tx| dash.open_day(date, tx));
+                .on_press(move |dash: &mut Dash, tx: &mut Tx| dash.open_day(date, tx));
             if d.wall_ms > 0 {
                 cell = cell.child(
                     text(duration(d.wall_ms))
@@ -380,7 +380,7 @@ fn item_row(i: usize, item: &WeekItem, w: &WeekLoaded, page: &Page, t: &Tones, d
         .center_y()
         .radius(8.0)
         .hover(page.hover)
-        .on_press_tx(move |d: &mut Dash, tx| d.open_day(date, tx))
+        .on_press(move |d: &mut Dash, tx: &mut Tx| d.open_day(date, tx))
         .child(item_icon(&item.key, &item.name, &w.palette, 18.0, dark))
         .child(
             text(item.name.clone())

@@ -85,7 +85,12 @@ impl Panel {
         crate::jobs::spawn(
             to,
             move || {
-                let summary = summary(&shared, crate::day::today(&shared.tz))?;
+                let today = if shared.demo {
+                    crate::demo::DAY
+                } else {
+                    crate::day::today(&shared.tz)
+                };
+                let summary = summary(&shared, today)?;
                 let palette = Palette::build(&summary.detail, &shared.icons, shared.demo, || {});
                 let rows = summary
                     .apps
@@ -248,40 +253,33 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
             col()
                 .w_full()
                 .padding(6.0)
-                .child(
-                    menu("Open Dashboard")
-                        .key("panel-open")
-                        .on_press_tx(|p: &mut Panel, tx| {
-                            tx.close_window();
-                            if let Some(ui) = p.shared.ui.get() {
-                                ui.dash.update_if(|d, tx| d.refresh(tx));
-                                ui.dash.open();
-                            }
-                        }),
-                )
+                .child(menu("Open Dashboard").key("panel-open").on_press(
+                    |p: &mut Panel, tx: &mut Tx| {
+                        tx.close_window();
+                        if let Some(ui) = p.shared.ui.get() {
+                            ui.dash.update_if(|d, tx| d.refresh(tx));
+                            ui.dash.open();
+                        }
+                    },
+                ))
                 .child(sync_row)
-                .child(
-                    menu("Settings…")
-                        .key("panel-settings")
-                        .on_press_tx(|p: &mut Panel, tx| {
-                            tx.close_window();
-                            if let Some(ui) = p.shared.ui.get() {
-                                ui.dash.update(|d, tx| {
-                                    settings::open(d, settings::Section::General, tx)
-                                });
-                                ui.dash.open();
-                            }
-                        }),
-                )
+                .child(menu("Settings…").key("panel-settings").on_press(
+                    |p: &mut Panel, tx: &mut Tx| {
+                        tx.close_window();
+                        if let Some(ui) = p.shared.ui.get() {
+                            ui.dash
+                                .update(|d, tx| settings::open(d, settings::Section::General, tx));
+                            ui.dash.open();
+                        }
+                    },
+                ))
                 .child(el().w_full().h(1.0).my(4.0).fill(k.c.border_weak))
-                .child(
-                    menu("Quit Dwell")
-                        .key("panel-quit")
-                        .on_press_tx(|_: &mut Panel, tx| {
-                            eprintln!("dwell: quit requested by panel Quit button");
-                            tx.quit();
-                        }),
-                ),
+                .child(menu("Quit Dwell").key("panel-quit").on_press(
+                    |_: &mut Panel, tx: &mut Tx| {
+                        eprintln!("dwell: quit requested by panel Quit button");
+                        tx.quit();
+                    },
+                )),
         )
 }
 

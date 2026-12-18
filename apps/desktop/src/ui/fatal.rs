@@ -1,7 +1,7 @@
 //! The startup error window. Quit exits with code 3 (`dwell.service` does not restart it).
 
 use crate::ui::{bg, font, kit};
-use rune::{Cx, El, col, el, row, text};
+use rune::{Cx, El, Tx, col, el, row, text};
 use rune_kit::Button;
 
 pub const SIZE: (f32, f32) = (440.0, 200.0);
@@ -50,7 +50,7 @@ pub fn view(s: &Fatal, cx: &mut Cx<Fatal>) -> El {
         .child(
             row().w_full().child(el().grow(1.0)).child(
                 Button::new("Quit")
-                    .on_press_tx(|_: &mut Fatal, tx| {
+                    .on_press(|_: &mut Fatal, tx: &mut Tx| {
                         eprintln!("dwell: quit requested by fatal window Quit button");
                         tx.quit();
                     })

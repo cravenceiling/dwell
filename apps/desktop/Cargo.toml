@@ -38,8 +38,8 @@ harness = false
 
 [dependencies]
 dwell-core = { path = "../../core" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "90c1ff3a3008654577a042c00ae3e205155ece86" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "90c1ff3a3008654577a042c00ae3e205155ece86" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "4340375e8db571c50d4329e789070c36d99639da" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4340375e8db571c50d4329e789070c36d99639da" }
 jiff = "0.2"
 signal-hook = "0.3"
 serde = { version = "1", features = ["derive"] }

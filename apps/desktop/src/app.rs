@@ -128,6 +128,9 @@ static PANEL: std::sync::LazyLock<Mutex<platform::status_item::PanelState>> =
 /// Exit code 3 after the fatal window showed: `dwell.service` doesn't restart on it.
 static FAILED: AtomicBool = AtomicBool::new(false);
 
+/// A headless run shows a scene's fixed state, which a reload on focus would replace.
+static HEADLESS: AtomicBool = AtomicBool::new(false);
+
 pub fn show_fatal(shared: &Shared, fatal: Fatal) {
     #[cfg(target_os = "linux")]
     if !crate::gpu::available() {
@@ -154,6 +157,7 @@ fn open_core() -> Result<Arc<Dwell>, String> {
 
 pub fn run(opts: Opts) -> ExitCode {
     let headless = rune::tooling::Args::parse_from(opts.rune.clone()).headless();
+    HEADLESS.store(headless, Ordering::Release);
     // Headless renders never open the user's database.
     let demo = opts.demo || headless;
     rune::set_app_id(if demo {
@@ -164,7 +168,7 @@ pub fn run(opts: Opts) -> ExitCode {
     let tz = TimeZone::system();
     let selected = opts.day.unwrap_or_else(|| {
         if demo {
-            jiff::civil::date(2026, 10, 28)
+            crate::demo::DAY
         } else {
             day::today(&tz)
         }
@@ -194,7 +198,7 @@ pub fn run(opts: Opts) -> ExitCode {
             .release_gpu_when_closed()
             .tab_visits_controls(true)
             .on_focus(|d, focused, tx| {
-                if focused {
+                if focused && !HEADLESS.load(Ordering::Acquire) {
                     d.refresh(tx);
                 }
             })
@@ -228,7 +232,7 @@ pub fn run(opts: Opts) -> ExitCode {
                 if PANEL.lock().unwrap().focus_changed(focused) {
                     tx.close_window();
                 }
-                if focused {
+                if focused && !HEADLESS.load(Ordering::Acquire) {
                     p.refresh(tx);
                 }
             })
@@ -493,11 +497,7 @@ pub fn run(opts: Opts) -> ExitCode {
     let panel_options = platform::status_item::panel_options(panel::SIZE);
     // Wayland cannot position this Rune window under the bar, so Linux uses dbusmenu.
     #[cfg(target_os = "linux")]
-    let panel_options = rune::WindowOptions {
-        visible: false,
-        ..Default::default()
-    }
-    .into();
+    let panel_options = rune::WindowOptions::default().visible(false);
     let result = rune::try_run_windows_with_args(
         RunOptions {
             accessory: cfg!(target_os = "macos"),
@@ -566,7 +566,7 @@ pub fn run(opts: Opts) -> ExitCode {
             vec![
                 WindowSpec::from_app("dash", dash_app).boxed(),
                 WindowSpec::from_app("panel", panel_app)
-                    .configured_options(panel_options)
+                    .options(panel_options)
                     .boxed(),
                 WindowSpec::from_app("fatal", fatal_app).boxed(),
                 WindowSpec::from_app("look-away", look_away_app).boxed(),
