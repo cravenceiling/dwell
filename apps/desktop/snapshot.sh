@@ -38,6 +38,7 @@ for window in dash panel fatal; do
     case "$scene" in
       panel) name=menu-demo ;;
       panel-syncing) name=menu-syncing-demo ;;
+      panel-no-breaks) name=menu-no-breaks-demo ;;
       settings-*|db-error|track-error) name="$scene-demo" ;;
       *) name="dashboard-$scene-demo" ;;
     esac
@@ -49,6 +50,7 @@ for window in dash panel fatal; do
   done <<< "$scenes"
 done
 "$dwell" --demo --scene day --theme light --snap "$shots/dashboard-light-demo.png"
+"$dwell" --demo --window panel --scene panel --theme light --snap "$shots/menu-light-demo.png"
 "$dwell" --demo --scene day --theme dark --size 720x560 --snap "$shots/dashboard-small-demo.png"
 
 # Look-away snapshots use the opaque Linux ground on both platforms; native blur needs a live overlay.

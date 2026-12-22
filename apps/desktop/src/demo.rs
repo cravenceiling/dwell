@@ -17,6 +17,14 @@ use std::sync::Mutex;
 /// The day demo mode treats as today; the demo data is built around its week.
 pub const DAY: jiff::civil::Date = date(2026, 10, 28);
 
+/// Demo mode's clock: late on `DAY`, just after its last session.
+pub fn now(tz: &TimeZone) -> Timestamp {
+    DAY.at(23, 40, 0, 0)
+        .to_zoned(tz.clone())
+        .expect("demo clock")
+        .timestamp()
+}
+
 pub struct Demo {
     pub breaks: Mutex<dwell_core::BreakReminder>,
     pub sync: Mutex<Option<SyncConfig>>,

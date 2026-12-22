@@ -66,7 +66,7 @@ pub fn device_of(cell: &Cell) -> &str {
 
 /// A solid fill under a top hairline; the hovered tile keeps its full colour and lifts on a glow
 /// of it while the others dim.
-fn paint(e: El, look: Look, radius: f32, hovered: bool, dimmed: bool, dark: bool) -> El {
+pub fn paint(e: El, look: Look, radius: f32, hovered: bool, dimmed: bool, dark: bool) -> El {
     let fill = color(look.fill);
     let mut e = e.radius(radius).fill(fill).box_shadow(Shadow {
         y: 1.0,

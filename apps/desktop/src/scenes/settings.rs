@@ -1,11 +1,12 @@
 //! Deterministic settings, panel and startup failure fixtures.
 
+use crate::breaks::{Breaks, State};
 use crate::sync::{LastSync, SyncView};
 use crate::ui::dash::{Dash, Overlay};
 use crate::ui::fatal::Fatal;
-use crate::ui::panel::{Panel, PanelRow};
+use crate::ui::panel::Panel;
 use crate::ui::settings::{Autostart, Prefs, Section};
-use dwell_core::{PeerInfo, Platform, SyncConfig, SyncReport};
+use dwell_core::{BreakReminder, PeerInfo, Platform, SyncConfig, SyncReport};
 use rune::TextEdit;
 
 pub const CODE: &str = "7KQ2-M3XP-R2D9-WF4H-B8TN-C6JV-Q1ZE-HY5G-4MRA-T0VD-9XKP-E3NW-J7FB-2QHS";
@@ -177,30 +178,25 @@ pub fn general_mac(s: &mut Dash) {
 }
 
 pub fn panel(s: &mut Panel) {
-    let detail = crate::demo::Demo::with_timezone(s.shared.tz.clone()).day(crate::day::query(
-        jiff::civil::date(2026, 10, 28),
-        &s.shared.tz,
-    ));
-    s.palette = crate::palette::Palette::build(&detail, &s.shared.icons, true, || {});
-    s.total_ms = 49_800_000;
+    s.today = Some(crate::ui::panel::read(&s.shared).unwrap());
     s.sync.configured = true;
-    s.rows = [
-        ("Xcode", "com.apple.dt.Xcode", 21_900_000),
-        ("Google Chrome", "chrome", 7_200_000),
-        ("Terminal", "com.apple.Terminal", 3_600_000),
-    ]
-    .into_iter()
-    .map(|(name, key, total_ms)| PanelRow {
-        key: format!("app:{key}"),
-        name: name.into(),
-        total_ms,
-        icon: None,
-    })
-    .collect();
+    let mut breaks = Breaks::new(BreakReminder {
+        enabled: true,
+        every_ms: 1_200_000,
+        break_ms: 20_000,
+    });
+    breaks.state = State::Counting {
+        since_ms: crate::demo::now(&s.shared.tz).as_millisecond() - 8 * 60_000,
+    };
+    *s.shared.breaks.lock().unwrap() = breaks;
 }
 pub fn panel_syncing(s: &mut Panel) {
     panel(s);
     s.sync.running = true;
+}
+pub fn panel_no_breaks(s: &mut Panel) {
+    panel(s);
+    *s.shared.breaks.lock().unwrap() = Breaks::default();
 }
 
 pub fn db_error(s: &mut Fatal) {

@@ -55,6 +55,7 @@ pub const DASH: Scenes<Dash> = &[
 pub const PANEL: Scenes<Panel> = &[
     ("panel", settings::panel),
     ("panel-syncing", settings::panel_syncing),
+    ("panel-no-breaks", settings::panel_no_breaks),
 ];
 
 pub const FATAL: Scenes<Fatal> = &[

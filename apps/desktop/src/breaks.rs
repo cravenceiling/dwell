@@ -50,6 +50,10 @@ impl Breaks {
         }
     }
 
+    pub fn every_ms(&self) -> i64 {
+        self.config.every_ms
+    }
+
     pub fn configure(&mut self, config: BreakReminder) -> Option<Action> {
         let hide = matches!(self.state, State::Breaking { .. }).then_some(Action::Hide);
         *self = Self::new(config);

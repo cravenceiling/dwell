@@ -68,13 +68,13 @@ const INK: Color = Color {
     b: 0.014443844,
     a: 1.0,
 };
-const VIOLET: Color = Color {
+pub(crate) const VIOLET: Color = Color {
     r: 0.19806932,
     g: 0.02518686,
     b: 1.0,
     a: 1.0,
 };
-const MAGENTA: Color = Color {
+pub(crate) const MAGENTA: Color = Color {
     r: 0.6444797,
     g: 0.012286488,
     b: 0.67244315,
