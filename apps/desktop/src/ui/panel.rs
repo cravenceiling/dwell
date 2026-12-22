@@ -232,7 +232,7 @@ pub fn countdown(breaks: &Breaks, now_ms: i64, tz: &TimeZone) -> Option<Card> {
             None,
             Some("A camera is on.".into()),
         ),
-        (Busy::Sharing, State::Held) => card("Break after you stop sharing", None, None),
+        (Busy::Sharing, State::Held) => card("Break when mic and screen are free", None, None),
         (_, State::Paused { .. }) => card("Breaks paused", None, None),
         (_, State::Breaking { .. }) => card("On a break", None, None),
         _ => card("Look away in", minutes_left, None),
@@ -756,7 +756,7 @@ mod tests {
         );
         assert_eq!(
             at(State::Held, Busy::Sharing, None),
-            card("Break after you stop sharing", None, 1.0, None)
+            card("Break when mic and screen are free", None, 1.0, None)
         );
         assert_eq!(
             at(State::Held, Busy::Free, None),
@@ -887,7 +887,7 @@ mod tests {
             ),
             (
                 "panel-sharing",
-                &["Break after you stop sharing"],
+                &["Break when mic and screen are free"],
                 "Pause Breaks for 1 Hour",
             ),
             (

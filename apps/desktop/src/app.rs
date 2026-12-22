@@ -654,24 +654,38 @@ fn ticker(shared: Arc<Shared>) -> (Sender<()>, std::thread::JoinHandle<()>) {
     (stop, handle)
 }
 
+/// How often a held break reads the devices.
+const HELD_READ_MS: i64 = 3_000;
+
 fn break_ticker(shared: Arc<Shared>) -> Sender<()> {
     let (stop, stopped) = mpsc::channel();
     std::thread::spawn(move || {
         #[cfg(target_os = "linux")]
         let mut notified_until = None;
         let mut detector = Detector::default();
+        let mut last_read = (i64::MIN, Busy::Free);
         while stopped.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) {
             let now = platform::now_ms();
-            let busy = if shared.breaks.lock().unwrap().watches_busy(now) {
+            let (watches, held) = {
+                let breaks = shared.breaks.lock().unwrap();
+                (breaks.watches_busy(now), breaks.state == State::Held)
+            };
+            let busy = if !watches {
+                detector = Detector::default();
+                last_read = (i64::MIN, Busy::Free);
+                Busy::Free
+            } else if held && now.saturating_sub(last_read.0) < HELD_READ_MS {
+                // A held break only waits for a free minute, and Show re-reads the devices
+                // anyway, so a long call needn't read them (pw-dump on Linux) every second.
+                last_read.1.clone()
+            } else {
                 let signals = platform::signals();
                 let busy = detector.busy(now, &signals);
                 if busy != shared.breaks.lock().unwrap().busy {
                     eprintln!("dwell: breaks see {busy:?} ({signals:?})");
                 }
+                last_read = (now, busy.clone());
                 busy
-            } else {
-                detector = Detector::default();
-                Busy::Free
             };
             let mut breaks = shared.breaks.lock().unwrap();
             let action = breaks.tick(now, busy);
@@ -695,8 +709,10 @@ fn break_ticker(shared: Arc<Shared>) -> Sender<()> {
                 }
             };
             drop(breaks);
+            // The overlay path re-checks sharing on the UI thread; the notification needs its own
+            // check, or it could pop up on a screen that started sharing since the reading above.
             #[cfg(target_os = "linux")]
-            if notify {
+            if notify && matches!(platform::signals(), Ok(s) if !s.sharing) {
                 use std::process::{Command, Stdio};
                 if let Ok(mut child) = Command::new("notify-send")
                     .args([
