@@ -325,8 +325,8 @@ mod tests {
             [
                 "Today  13h 50m",
                 "Xcode  6h 5m",
+                "Chrome  2h 29m",
                 "Instagram  1h 35m",
-                "YouTube  1h 20m",
                 "---",
                 "Open Dashboard",
                 "Sync Now",
