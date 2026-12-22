@@ -2,6 +2,7 @@ mod app;
 #[cfg(target_os = "macos")]
 mod break_displays;
 mod breaks;
+mod busy;
 mod colors;
 mod day;
 mod demo;

@@ -1,0 +1,104 @@
+[
+  {
+    "id": 47,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Audio/Source",
+        "node.name": "alsa_input.pci-0000_00_1f.3.analog-stereo",
+        "object.serial": 47
+      }
+    }
+  },
+  {
+    "id": 120,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "max-input-ports": 1,
+      "max-output-ports": 0,
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Stream/Input/Audio",
+        "node.name": "ZOOM VoiceEngine",
+        "application.name": "ZOOM VoiceEngine",
+        "application.process.binary": "zoom",
+        "application.process.id": 4120,
+        "client.id": 119,
+        "object.serial": 120
+      }
+    }
+  },
+  {
+    "id": 130,
+    "type": "PipeWire:Interface:Client",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "props": {
+        "application.name": "Chromium",
+        "application.process.binary": "chromium",
+        "application.process.id": "3377",
+        "object.serial": 130
+      }
+    }
+  },
+  {
+    "id": 131,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Stream/Input/Audio",
+        "node.name": "Chromium input",
+        "client.id": "130",
+        "object.serial": 131
+      }
+    }
+  },
+  {
+    "id": 140,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Stream/Input/Audio",
+        "node.name": "PulseAudio Volume Control",
+        "stream.capture.sink": "true",
+        "application.name": "PulseAudio Volume Control",
+        "application.process.binary": "pavucontrol",
+        "application.process.id": 5005,
+        "object.serial": 140
+      }
+    }
+  },
+  {
+    "id": 150,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Stream/Output/Audio",
+        "node.name": "ZOOM VoiceEngine",
+        "application.process.binary": "zoom",
+        "application.process.id": 4120,
+        "object.serial": 150
+      }
+    }
+  }
+]

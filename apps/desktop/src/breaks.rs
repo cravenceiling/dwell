@@ -1,16 +1,23 @@
-//! Presence-driven reminder timing. All times come from the caller.
+//! Presence-driven reminder timing. All times and readings come from the caller.
 
+use crate::busy::Busy;
 use crate::platform::Seen;
 use dwell_core::BreakReminder;
 
 pub const STALE_MS: i64 = 30_000;
+/// A break waits until the user has been free of calls, sharing and a pause this long, so it
+/// never lands the moment a call ends or while detection flickers.
+const FREE_MS: i64 = 60_000;
+const PAUSE_MS: i64 = 3_600_000;
 
+/// `Held` is a break that came due while the user was busy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Off,
     Waiting,
     Counting { since_ms: i64 },
     Paused { since_ms: i64, at_ms: i64 },
+    Held,
     Breaking { until_ms: i64 },
 }
 
@@ -25,6 +32,12 @@ pub struct Breaks {
     cutoff_ms: i64,
     pub state: State,
     last_seen: Option<i64>,
+    /// The latest reading, which the panel explains.
+    pub busy: Busy,
+    /// The last tick that was busy or paused by hand.
+    busy_at: Option<i64>,
+    /// Breaks are paused by hand until then.
+    pub paused_until: Option<i64>,
 }
 
 impl Default for Breaks {
@@ -47,6 +60,9 @@ impl Breaks {
                 State::Off
             },
             last_seen: None,
+            busy: Busy::Free,
+            busy_at: None,
+            paused_until: None,
         }
     }
 
@@ -54,10 +70,24 @@ impl Breaks {
         self.config.every_ms
     }
 
+    /// Restarts the interval; a pause and the busy reading carry over.
     pub fn configure(&mut self, config: BreakReminder) -> Option<Action> {
         let hide = matches!(self.state, State::Breaking { .. }).then_some(Action::Hide);
-        *self = Self::new(config);
+        *self = Self {
+            busy: std::mem::take(&mut self.busy),
+            busy_at: self.busy_at,
+            paused_until: self.paused_until,
+            ..Self::new(config)
+        };
         hide
+    }
+
+    pub fn pause(&mut self, now: i64) {
+        self.paused_until = Some(now + PAUSE_MS);
+    }
+
+    pub fn resume(&mut self) {
+        self.paused_until = None;
     }
 
     pub fn seen(&mut self, now: i64, seen: Seen) -> Option<Action> {
@@ -85,6 +115,8 @@ impl Breaks {
                 }
             }
             (State::Paused { .. }, Seen::Away) => self.state = State::Waiting,
+            // Stepping away from a held break takes it.
+            (State::Held, Seen::Away | Seen::Paused) => self.state = State::Waiting,
             (State::Breaking { .. }, Seen::Paused) => {
                 self.state = State::Waiting;
                 return Some(Action::Hide);
@@ -100,6 +132,7 @@ impl Breaks {
         {
             match self.state {
                 State::Counting { since_ms } => self.state = State::Paused { since_ms, at_ms },
+                State::Held => self.state = State::Waiting,
                 State::Breaking { .. } => {
                     self.state = State::Waiting;
                     return Some(Action::Hide);
@@ -110,7 +143,18 @@ impl Breaks {
         None
     }
 
-    pub fn tick(&mut self, now: i64) -> Option<Action> {
+    pub fn tick(&mut self, now: i64, busy: Busy) -> Option<Action> {
+        // A clock set back must not stretch a pause or the wait after a call.
+        self.paused_until = self
+            .paused_until
+            .map(|until| until.min(now + PAUSE_MS))
+            .filter(|&until| now < until);
+        if busy != Busy::Free || self.paused_until.is_some() {
+            self.busy_at = Some(now);
+        }
+        self.busy = busy;
+        self.busy_at = self.busy_at.map(|at| at.min(now));
+        let free = self.busy_at.is_none_or(|at| now - at >= FREE_MS);
         if let Some(action) = self.stale(now) {
             return Some(action);
         }
@@ -119,12 +163,15 @@ impl Breaks {
                 self.state = State::Counting { since_ms: now }
             }
             State::Counting { since_ms } if now - since_ms >= self.config.every_ms => {
-                let until_ms = now + self.config.break_ms;
-                self.state = State::Breaking { until_ms };
-                return Some(Action::Show {
-                    until_ms,
-                    break_ms: self.config.break_ms,
-                });
+                if free {
+                    return self.show(now);
+                }
+                self.state = State::Held;
+            }
+            State::Held if free => return self.show(now),
+            State::Breaking { .. } if !free => {
+                self.state = State::Held;
+                return Some(Action::Hide);
             }
             State::Breaking { until_ms } if now < until_ms - self.config.break_ms => {
                 self.state = State::Counting { since_ms: now };
@@ -137,6 +184,15 @@ impl Breaks {
             _ => {}
         }
         None
+    }
+
+    fn show(&mut self, now: i64) -> Option<Action> {
+        let until_ms = now + self.config.break_ms;
+        self.state = State::Breaking { until_ms };
+        Some(Action::Show {
+            until_ms,
+            break_ms: self.config.break_ms,
+        })
     }
 
     pub fn skip(&mut self, now: i64) -> Option<Action> {
@@ -169,19 +225,19 @@ mod tests {
     fn full_break_and_next_interval() {
         let mut b = enabled();
         present(&mut b, 0, 1_199_999);
-        assert_eq!(b.tick(1_199_999), None);
+        assert_eq!(b.tick(1_199_999, Busy::Free), None);
         assert_eq!(
-            b.tick(1_200_000),
+            b.tick(1_200_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 1_220_000,
                 break_ms: 20_000
             })
         );
         present(&mut b, 1_200_000, 1_220_000);
-        assert_eq!(b.tick(1_220_000), Some(Action::Hide));
+        assert_eq!(b.tick(1_220_000, Busy::Free), Some(Action::Hide));
         present(&mut b, 1_220_000, 2_420_000);
         assert_eq!(
-            b.tick(2_420_000),
+            b.tick(2_420_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 2_440_000,
                 break_ms: 20_000
@@ -197,7 +253,7 @@ mod tests {
         });
         present(&mut b, 0, 1_200_000);
         assert_eq!(
-            b.tick(1_200_000),
+            b.tick(1_200_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 1_800_000,
                 break_ms: 600_000
@@ -211,9 +267,9 @@ mod tests {
         present(&mut b, 0, 900_000);
         b.seen(900_000, Seen::Away);
         present(&mut b, 1_000_000, 2_200_000);
-        assert_eq!(b.tick(2_199_999), None);
+        assert_eq!(b.tick(2_199_999, Busy::Free), None);
         assert_eq!(
-            b.tick(2_200_000),
+            b.tick(2_200_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 2_220_000,
                 break_ms: 20_000
@@ -224,12 +280,12 @@ mod tests {
     fn skip_restarts_interval() {
         let mut b = enabled();
         present(&mut b, 0, 1_200_000);
-        b.tick(1_200_000);
+        b.tick(1_200_000, Busy::Free);
         assert_eq!(b.skip(1_205_000), Some(Action::Hide));
         present(&mut b, 1_205_000, 2_404_999);
-        assert_eq!(b.tick(2_404_999), None);
+        assert_eq!(b.tick(2_404_999, Busy::Free), None);
         assert_eq!(
-            b.tick(2_405_000),
+            b.tick(2_405_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 2_425_000,
                 break_ms: 20_000
@@ -246,9 +302,9 @@ mod tests {
             present(&mut b, 0, 600_000);
             b.seen(600_000, Seen::Paused);
             present(&mut b, resume, due);
-            assert_eq!(b.tick(due - 1), None);
+            assert_eq!(b.tick(due - 1, Busy::Free), None);
             assert_eq!(
-                b.tick(due),
+                b.tick(due, Busy::Free),
                 Some(Action::Show {
                     until_ms: until,
                     break_ms: 20_000
@@ -260,12 +316,12 @@ mod tests {
     fn pause_during_break_hides_and_restarts_on_return() {
         let mut b = enabled();
         present(&mut b, 0, 1_200_000);
-        b.tick(1_200_000);
+        b.tick(1_200_000, Busy::Free);
         assert_eq!(b.seen(1_210_000, Seen::Paused), Some(Action::Hide));
         present(&mut b, 1_300_000, 2_500_000);
-        assert_eq!(b.tick(2_499_999), None);
+        assert_eq!(b.tick(2_499_999, Busy::Free), None);
         assert_eq!(
-            b.tick(2_500_000),
+            b.tick(2_500_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 2_520_000,
                 break_ms: 20_000
@@ -276,11 +332,11 @@ mod tests {
     fn stale_presence_and_backward_clock() {
         let mut b = enabled();
         present(&mut b, 0, 100_000);
-        assert_eq!(b.tick(1_200_000), None);
+        assert_eq!(b.tick(1_200_000, Busy::Free), None);
         present(&mut b, 1_300_000, 2_500_000);
-        assert_eq!(b.tick(2_499_999), None);
+        assert_eq!(b.tick(2_499_999, Busy::Free), None);
         assert_eq!(
-            b.tick(2_500_000),
+            b.tick(2_500_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 2_520_000,
                 break_ms: 20_000
@@ -289,9 +345,9 @@ mod tests {
         let mut b = enabled();
         b.seen(1_000_000, Seen::Present);
         present(&mut b, 400_000, 1_600_000);
-        assert_eq!(b.tick(1_599_999), None);
+        assert_eq!(b.tick(1_599_999, Busy::Free), None);
         assert_eq!(
-            b.tick(1_600_000),
+            b.tick(1_600_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 1_620_000,
                 break_ms: 20_000
@@ -303,14 +359,14 @@ mod tests {
         let mut b = enabled();
         present(&mut b, 0, 4_800_000);
         assert_eq!(
-            b.tick(4_800_000),
+            b.tick(4_800_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 4_820_000,
                 break_ms: 20_000
             })
         );
-        assert_eq!(b.tick(4_800_000), None);
-        assert_eq!(b.tick(1_200_000), Some(Action::Hide));
+        assert_eq!(b.tick(4_800_000, Busy::Free), None);
+        assert_eq!(b.tick(1_200_000, Busy::Free), Some(Action::Hide));
         assert_eq!(
             b.state,
             State::Counting {
@@ -318,9 +374,9 @@ mod tests {
             }
         );
         present(&mut b, 1_200_000, 2_400_000);
-        assert_eq!(b.tick(2_399_999), None);
+        assert_eq!(b.tick(2_399_999, Busy::Free), None);
         assert_eq!(
-            b.tick(2_400_000),
+            b.tick(2_400_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 2_420_000,
                 break_ms: 20_000
@@ -332,13 +388,13 @@ mod tests {
         let mut b = enabled();
         present(&mut b, 0, 1_199_999);
         assert_eq!(
-            b.tick(1_200_000),
+            b.tick(1_200_000, Busy::Free),
             Some(Action::Show {
                 until_ms: 1_220_000,
                 break_ms: 20_000
             })
         );
-        assert_eq!(b.tick(1_199_999), Some(Action::Hide));
+        assert_eq!(b.tick(1_199_999, Busy::Free), Some(Action::Hide));
         assert_eq!(
             b.state,
             State::Counting {
@@ -377,9 +433,144 @@ mod tests {
     fn disabling_or_changing_a_break_hides_it() {
         let mut b = enabled();
         present(&mut b, 0, 1_200_000);
-        b.tick(1_200_000);
+        b.tick(1_200_000, Busy::Free);
         assert_eq!(b.configure(BreakReminder::default()), Some(Action::Hide));
         present(&mut b, 1_201_000, 3_000_000);
-        assert_eq!(b.tick(3_000_000), None);
+        assert_eq!(b.tick(3_000_000, Busy::Free), None);
+    }
+
+    fn call() -> Busy {
+        Busy::Call("Zoom".into())
+    }
+
+    #[test]
+    fn a_break_due_in_a_call_waits_for_a_free_minute() {
+        let mut b = enabled();
+        present(&mut b, 0, 1_200_000);
+        assert_eq!(b.tick(1_199_999, call()), None);
+        assert_eq!(b.tick(1_200_000, call()), None);
+        assert_eq!(b.state, State::Held);
+        present(&mut b, 1_200_000, 1_560_000);
+        assert_eq!(b.tick(1_500_000, call()), None);
+        assert_eq!(b.tick(1_500_001, Busy::Free), None);
+        assert_eq!(b.tick(1_559_999, Busy::Free), None);
+        assert_eq!(b.state, State::Held);
+        assert_eq!(
+            b.tick(1_560_000, Busy::Free),
+            Some(Action::Show {
+                until_ms: 1_580_000,
+                break_ms: 20_000
+            })
+        );
+    }
+
+    #[test]
+    fn a_call_counts_toward_the_next_break() {
+        let mut b = enabled();
+        present(&mut b, 0, 1_200_000);
+        assert_eq!(b.tick(900_000, call()), None);
+        assert_eq!(b.tick(1_000_000, Busy::Free), None);
+        assert_eq!(b.state, State::Counting { since_ms: 0 });
+        assert_eq!(
+            b.tick(1_200_000, Busy::Free),
+            Some(Action::Show {
+                until_ms: 1_220_000,
+                break_ms: 20_000
+            })
+        );
+    }
+
+    #[test]
+    fn sharing_during_a_break_hides_it_until_a_free_minute() {
+        let mut b = enabled();
+        present(&mut b, 0, 1_300_000);
+        assert_eq!(
+            b.tick(1_200_000, Busy::Free),
+            Some(Action::Show {
+                until_ms: 1_220_000,
+                break_ms: 20_000
+            })
+        );
+        assert_eq!(b.tick(1_205_000, Busy::Sharing), Some(Action::Hide));
+        assert_eq!(b.state, State::Held);
+        assert_eq!(b.tick(1_206_000, Busy::Free), None);
+        assert_eq!(b.tick(1_264_999, Busy::Free), None);
+        assert_eq!(
+            b.tick(1_265_000, Busy::Free),
+            Some(Action::Show {
+                until_ms: 1_285_000,
+                break_ms: 20_000
+            })
+        );
+    }
+
+    #[test]
+    fn failed_detection_holds_like_a_call() {
+        let mut b = enabled();
+        present(&mut b, 0, 1_200_000);
+        assert_eq!(b.tick(1_200_000, Busy::Unknown), None);
+        assert_eq!(b.state, State::Held);
+    }
+
+    #[test]
+    fn a_pause_that_ends_during_a_call_keeps_the_break_held() {
+        let mut b = enabled();
+        b.pause(600_000);
+        assert_eq!(b.paused_until, Some(4_200_000));
+        present(&mut b, 0, 4_400_000);
+        assert_eq!(b.tick(1_200_000, Busy::Free), None);
+        assert_eq!(b.state, State::Held);
+        assert_eq!(b.tick(4_199_999, Busy::Free), None);
+        assert_eq!(b.tick(4_200_000, call()), None);
+        assert_eq!(b.paused_until, None);
+        assert_eq!(b.tick(4_300_000, call()), None);
+        assert_eq!(b.tick(4_359_999, Busy::Free), None);
+        assert_eq!(b.state, State::Held);
+        assert_eq!(
+            b.tick(4_360_000, Busy::Free),
+            Some(Action::Show {
+                until_ms: 4_380_000,
+                break_ms: 20_000
+            })
+        );
+    }
+
+    #[test]
+    fn resuming_early_shows_a_held_break_a_minute_later() {
+        let mut b = enabled();
+        b.pause(600_000);
+        present(&mut b, 0, 1_400_000);
+        assert_eq!(b.tick(1_200_000, Busy::Free), None);
+        assert_eq!(b.tick(1_300_000, Busy::Free), None);
+        b.resume();
+        assert_eq!(b.tick(1_359_999, Busy::Free), None);
+        assert_eq!(
+            b.tick(1_360_000, Busy::Free),
+            Some(Action::Show {
+                until_ms: 1_380_000,
+                break_ms: 20_000
+            })
+        );
+    }
+
+    #[test]
+    fn stepping_away_from_a_held_break_takes_it() {
+        let mut b = enabled();
+        present(&mut b, 0, 1_200_000);
+        b.tick(1_200_000, call());
+        assert_eq!(b.seen(1_205_000, Seen::Away), None);
+        assert_eq!(b.state, State::Waiting);
+    }
+
+    #[test]
+    fn changing_the_interval_keeps_a_pause() {
+        let mut b = enabled();
+        b.pause(0);
+        b.configure(BreakReminder {
+            enabled: true,
+            every_ms: 600_000,
+            break_ms: 20_000,
+        });
+        assert_eq!(b.paused_until, Some(PAUSE_MS));
     }
 }

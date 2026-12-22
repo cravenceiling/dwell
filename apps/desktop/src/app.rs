@@ -1,6 +1,7 @@
 //! The process: the store, the three windows, background threads, signals and the exit code.
 
-use crate::breaks::{Action, Breaks};
+use crate::breaks::{Action, Breaks, State};
+use crate::busy::{Busy, Detector};
 use crate::demo::Demo;
 use crate::platform::{self, Instance, Pref};
 use crate::store::Store;
@@ -76,6 +77,15 @@ impl Shared {
             let ui = d.shared.ui.get().unwrap();
             match action {
                 Action::Show { .. } => {
+                    // The ticker read the devices before deciding; a capture that started since
+                    // must still keep the overlay off a shared screen.
+                    match platform::signals() {
+                        Ok(signals) if !signals.sharing => {}
+                        held => {
+                            eprintln!("dwell: break held at the last moment: {held:?}");
+                            return false;
+                        }
+                    }
                     #[cfg(target_os = "macos")]
                     let assignments = {
                         let displays = crate::break_displays::current();
@@ -644,13 +654,25 @@ fn break_ticker(shared: Arc<Shared>) -> Sender<()> {
     std::thread::spawn(move || {
         #[cfg(target_os = "linux")]
         let mut notified_until = None;
+        let mut detector = Detector::default();
         while stopped.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) {
+            let now = platform::now_ms();
+            let busy = if shared.breaks.lock().unwrap().state == State::Off {
+                Busy::Free
+            } else {
+                let signals = platform::signals();
+                let busy = detector.busy(now, &signals);
+                if busy != shared.breaks.lock().unwrap().busy {
+                    eprintln!("dwell: breaks see {busy:?} ({signals:?})");
+                }
+                busy
+            };
             let mut breaks = shared.breaks.lock().unwrap();
-            let action = breaks.tick(platform::now_ms());
+            let action = breaks.tick(now, busy);
             shared.break_action(action);
             #[cfg(target_os = "linux")]
             let notify = {
-                if let crate::breaks::State::Breaking { until_ms } = breaks.state
+                if let State::Breaking { until_ms } = breaks.state
                     && notified_until != Some(until_ms)
                     && let Some(ui) = shared.ui.get()
                     && ui

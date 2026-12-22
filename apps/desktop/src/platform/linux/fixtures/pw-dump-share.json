@@ -1,0 +1,35 @@
+[
+  {
+    "id": 201,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "max-input-ports": 0,
+      "max-output-ports": 1,
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Video/Source",
+        "node.name": "xdph-streaming-1804289383",
+        "client.id": 200,
+        "object.serial": 201
+      }
+    }
+  },
+  {
+    "id": 210,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "state": "suspended",
+      "error": null,
+      "props": {
+        "media.class": "Video/Source",
+        "node.name": "v4l2_input.pci-0000_00_14.0-usb-0_6_1.0",
+        "object.serial": 210
+      }
+    }
+  }
+]

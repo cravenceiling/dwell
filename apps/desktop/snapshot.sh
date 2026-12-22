@@ -37,8 +37,7 @@ for window in dash panel fatal; do
   while IFS= read -r scene; do
     case "$scene" in
       panel) name=menu-demo ;;
-      panel-syncing) name=menu-syncing-demo ;;
-      panel-no-breaks) name=menu-no-breaks-demo ;;
+      panel-*) name="menu-${scene#panel-}-demo" ;;
       settings-*|db-error|track-error) name="$scene-demo" ;;
       *) name="dashboard-$scene-demo" ;;
     esac

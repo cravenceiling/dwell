@@ -1,4 +1,5 @@
 mod autostart;
+mod busy;
 mod collector;
 pub use collector::Kind;
 mod dbus;
@@ -13,6 +14,7 @@ mod tray;
 
 use super::{OnFatal, OnSeen, Pref};
 pub use autostart::{autostart, set_autostart};
+pub use busy::signals;
 use dwell_core::Dwell;
 pub use instance::{InstanceGuard, claim_instance};
 pub(crate) use paths::data_dir;

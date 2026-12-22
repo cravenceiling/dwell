@@ -1,4 +1,5 @@
 mod browser;
+mod busy;
 mod collector;
 mod front;
 mod native;
@@ -23,6 +24,7 @@ use std::{
     sync::Arc,
 };
 
+pub use busy::signals;
 pub use collector::Tracking;
 pub const PLATFORM: Platform = Platform::Macos;
 pub const DEVICE_NOUN: &str = "Mac";

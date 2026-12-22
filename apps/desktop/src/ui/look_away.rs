@@ -445,7 +445,9 @@ mod tests {
             for now in (start..=due).step_by(5_000) {
                 breaks.seen(now, Seen::Present);
             }
-            let Action::Show { until_ms, break_ms } = breaks.tick(due).unwrap() else {
+            let Action::Show { until_ms, break_ms } =
+                breaks.tick(due, crate::busy::Busy::Free).unwrap()
+            else {
                 panic!("break must show")
             };
             assert_eq!(until_ms, until);
@@ -469,7 +471,10 @@ mod tests {
                     .unwrap(),
             );
             breaks.seen(until_ms, Seen::Present);
-            assert_eq!(breaks.tick(until_ms), Some(Action::Hide));
+            assert_eq!(
+                breaks.tick(until_ms, crate::busy::Busy::Free),
+                Some(Action::Hide)
+            );
         }
         assert_eq!(tips, [TIPS[0], TIPS[1]]);
         rt.update(|s, tx| {
@@ -623,7 +628,7 @@ mod tests {
                 breaks.seen(now, Seen::Present);
             }
             assert_eq!(
-                breaks.tick(1_200_000),
+                breaks.tick(1_200_000, crate::busy::Busy::Free),
                 Some(Action::Show {
                     until_ms: 1_220_000,
                     break_ms: 20_000

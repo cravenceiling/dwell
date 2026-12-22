@@ -12,3 +12,10 @@ pub fn number(value: &NSDictionary, key: &str) -> Option<i64> {
         .downcast_ref::<NSNumber>()
         .map(|v| v.longLongValue())
 }
+
+pub fn string(value: &NSDictionary, key: &str) -> Option<String> {
+    value
+        .objectForKey(&NSString::from_str(key))?
+        .downcast_ref::<NSString>()
+        .map(|v| v.to_string())
+}

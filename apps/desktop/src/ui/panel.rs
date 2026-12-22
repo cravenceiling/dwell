@@ -1,7 +1,8 @@
 //! The menu bar's compact summary. Linux registers it for scene renders too.
 
 use crate::app::Shared;
-use crate::breaks::State;
+use crate::breaks::{Breaks, State};
+use crate::busy::Busy;
 use crate::day;
 use crate::format::duration;
 use crate::layout::{self, Rect};
@@ -14,12 +15,13 @@ use crate::ui::{bg, font, kit, settings, strip};
 use dwell_core::{AppUsage, DayDetail, SummaryQuery};
 use jiff::Timestamp;
 use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use rune::{Cx, El, Key, KeyEvent, TextStyle, Tx, col, el, oklch, row, text};
 use std::cmp::Ordering;
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
-pub const SIZE: (f32, f32) = (300.0, 418.0);
+pub const SIZE: (f32, f32) = (300.0, 446.0);
 const PAD: f32 = 14.0;
 const MAP_H: f32 = 110.0;
 /// The look-away card and the gap above it; the map takes this height when breaks are off.
@@ -161,29 +163,78 @@ pub fn vs_usual(total_ms: i64, usual_ms: Option<i64>) -> Option<(String, Orderin
     })
 }
 
-/// The look-away card: its words, the minutes left if counting, and how full its bar is. None
-/// while breaks are off.
-pub fn countdown(
-    state: State,
-    every_ms: i64,
-    now_ms: i64,
-) -> Option<(&'static str, Option<String>, f32)> {
+#[derive(Debug, PartialEq)]
+pub struct Card {
+    pub words: &'static str,
+    /// In bold after the words: the minutes left, or when a pause ends.
+    pub value: Option<String>,
+    /// How full the bar is.
+    pub filled: f32,
+    /// Why the break waits, on hover.
+    pub help: Option<String>,
+}
+
+/// The look-away card, or None while breaks are off.
+pub fn countdown(breaks: &Breaks, now_ms: i64, tz: &TimeZone) -> Option<Card> {
+    let every_ms = breaks.every_ms();
     let filled = |since_ms: i64, at_ms: i64| {
         ((at_ms - since_ms) as f32 / every_ms.max(1) as f32).clamp(0.0, 1.0)
     };
     // Whole minutes, rounded up, so the card never says 0m: the break ticker can take a second
     // to swap Counting for Breaking.
     let minutes = |left_ms: i64| duration((left_ms.max(1) + 59_999) / 60_000 * 60_000);
-    match state {
-        State::Off => None,
-        State::Waiting => Some(("Look away in", Some(minutes(every_ms)), 0.0)),
-        State::Counting { since_ms } => Some((
-            "Look away in",
-            Some(minutes(every_ms - (now_ms - since_ms))),
+    let (filled, minutes_left) = match breaks.state {
+        State::Off => return None,
+        State::Waiting => (0.0, Some(minutes(every_ms))),
+        State::Counting { since_ms } => (
             filled(since_ms, now_ms),
-        )),
-        State::Paused { since_ms, at_ms } => Some(("Breaks paused", None, filled(since_ms, at_ms))),
-        State::Breaking { .. } => Some(("On a break", None, 1.0)),
+            Some(minutes(every_ms - (now_ms - since_ms))),
+        ),
+        State::Paused { since_ms, at_ms } => (filled(since_ms, at_ms), None),
+        // A held break shows within a minute of the user being free.
+        State::Held => (1.0, Some(minutes(1))),
+        State::Breaking { .. } => (1.0, None),
+    };
+    let card = |words, value, help| {
+        Some(Card {
+            words,
+            value,
+            filled,
+            help,
+        })
+    };
+    if let Some(until_ms) = breaks.paused_until.filter(|&until_ms| now_ms < until_ms) {
+        let until = Timestamp::from_millisecond(until_ms)
+            .unwrap_or_default()
+            .to_zoned(tz.clone());
+        return card(
+            "Breaks paused until",
+            Some(until.strftime("%H:%M").to_string()),
+            None,
+        );
+    }
+    match (&breaks.busy, breaks.state) {
+        (Busy::Unknown, _) => card(
+            "Can't check for calls",
+            None,
+            Some(
+                "Breaks wait until Dwell can tell whether you're in a call or sharing your screen."
+                    .into(),
+            ),
+        ),
+        (Busy::Call(app), State::Held) => card(
+            "Break after this call",
+            None,
+            Some(if app == "Camera" {
+                "A camera is on.".into()
+            } else {
+                format!("{app} is using the microphone.")
+            }),
+        ),
+        (Busy::Sharing, State::Held) => card("Break after you stop sharing", None, None),
+        (_, State::Paused { .. }) => card("Breaks paused", None, None),
+        (_, State::Breaking { .. }) => card("On a break", None, None),
+        _ => card("Look away in", minutes_left, None),
     }
 }
 
@@ -356,22 +407,29 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
         );
 
     let breaks = s.shared.breaks.lock().unwrap();
-    let card = countdown(breaks.state, breaks.every_ms(), now_ms);
-    if !s.shared.demo {
-        match breaks.state {
-            State::Off => {}
+    let card = countdown(&breaks, now_ms, tz);
+    let breaks_off = breaks.state == State::Off;
+    let paused = breaks
+        .paused_until
+        .is_some_and(|until_ms| now_ms < until_ms);
+    if !s.shared.demo && !breaks_off {
+        let next = match breaks.state {
             State::Counting { since_ms } => {
                 // Wake when the rounded-up minutes left next drop.
                 let left_ms = breaks.every_ms() - (now_ms - since_ms);
-                cx.wake_at_unix(now_ms + (left_ms - 1).rem_euclid(60_000) + 1);
+                now_ms + (left_ms - 1).rem_euclid(60_000) + 1
             }
             // Leaving these states sends the panel nothing, so poll at the collector's 5s tick.
-            _ => cx.wake_at_unix(now_ms + 5_000),
-        }
+            _ => now_ms + 5_000,
+        };
+        cx.wake_at_unix(match breaks.paused_until {
+            Some(until_ms) if paused => next.min(until_ms),
+            _ => next,
+        });
     }
     drop(breaks);
-    let card = card.map(|(words, minutes, filled)| {
-        row()
+    let card = card.map(|card| {
+        let mut row = row()
             .key("panel-breaks")
             .w_full()
             .h(CARD_H - 10.0)
@@ -383,9 +441,9 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
             .child(
                 row()
                     .gap(4.0)
-                    .child(text(words).font(font::LABEL).color(k.c.text_muted))
-                    .children(minutes.map(|m| {
-                        text(m)
+                    .child(text(card.words).font(font::LABEL).color(k.c.text_muted))
+                    .children(card.value.map(|value| {
+                        text(value)
                             .key("panel-breaks-left")
                             .font(TextStyle::new(12.0, 700.0))
                             .color(k.c.text_base)
@@ -397,12 +455,16 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
                     .radius(2.0)
                     .fill(k.c.text_base.alpha(0.1))
                     .child(
-                        el().w_frac(filled)
+                        el().w_frac(card.filled)
                             .h(4.0)
                             .radius(2.0)
                             .linear_gradient(FRAC_PI_2, [(0.0, VIOLET), (1.0, MAGENTA)]),
                     ),
-            )
+            );
+        if let Some(help) = card.help {
+            row = row.help(help);
+        }
+        row
     });
     let map_h = if card.is_some() {
         MAP_H
@@ -455,6 +517,28 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
             .child(el().grow(1.0))
             .child(rune_kit::Loader::new().size(12.0).build(k));
     }
+    let mut pause_row = menu(if paused {
+        "Resume Breaks"
+    } else {
+        "Pause Breaks for 1 Hour"
+    })
+    .key("panel-pause")
+    .disabled(breaks_off)
+    .on_press(|p: &mut Panel| {
+        let mut breaks = p.shared.breaks.lock().unwrap();
+        let now_ms = crate::platform::now_ms();
+        if breaks
+            .paused_until
+            .is_some_and(|until_ms| now_ms < until_ms)
+        {
+            breaks.resume();
+        } else {
+            breaks.pause(now_ms);
+        }
+    });
+    if breaks_off {
+        pause_row = pause_row.opacity(0.4).help("Turn on breaks in Settings");
+    }
     let quit = if cfg!(target_os = "macos") {
         "⌘Q"
     } else {
@@ -492,6 +576,7 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
                         .on_press(open_dashboard),
                 )
                 .child(sync_row)
+                .child(pause_row)
                 .child(menu("Settings…").key("panel-settings").on_press(
                     |p: &mut Panel, tx: &mut Tx| {
                         tx.close_window();
@@ -589,49 +674,123 @@ mod tests {
         assert_eq!(vs_usual(10_800_000, None), None);
     }
 
+    fn breaks(state: State, busy: Busy, paused_until: Option<i64>) -> Breaks {
+        let mut breaks = Breaks::new(dwell_core::BreakReminder {
+            enabled: true,
+            every_ms: 1_200_000,
+            break_ms: 20_000,
+        });
+        breaks.state = state;
+        breaks.busy = busy;
+        breaks.paused_until = paused_until;
+        breaks
+    }
+
+    fn card(
+        words: &'static str,
+        value: Option<&str>,
+        filled: f32,
+        help: Option<&str>,
+    ) -> Option<Card> {
+        Some(Card {
+            words,
+            value: value.map(str::to_owned),
+            filled,
+            help: help.map(str::to_owned),
+        })
+    }
+
     #[test]
     fn countdown_rounds_minutes_up_and_fills_toward_the_break() {
         let every = 1_200_000;
         let now = 10_000_000;
+        let tz = TimeZone::UTC;
         let counting = |left_ms: i64| State::Counting {
             since_ms: now - (every - left_ms),
         };
+        let at = |state| countdown(&breaks(state, Busy::Free, None), now, &tz);
         assert_eq!(
-            countdown(counting(720_000), every, now),
-            Some(("Look away in", Some("12m".into()), 0.4))
+            at(counting(720_000)),
+            card("Look away in", Some("12m"), 0.4, None)
+        );
+        assert_eq!(at(counting(690_000)).unwrap().value, Some("12m".into()));
+        assert_eq!(at(counting(30_000)).unwrap().value, Some("1m".into()));
+        assert_eq!(at(counting(0)).unwrap().value, Some("1m".into()));
+        assert_eq!(
+            at(State::Waiting),
+            card("Look away in", Some("20m"), 0.0, None)
         );
         assert_eq!(
-            countdown(counting(690_000), every, now).unwrap().1,
-            Some("12m".into())
+            at(State::Paused {
+                since_ms: 0,
+                at_ms: 300_000
+            }),
+            card("Breaks paused", None, 0.25, None)
         );
         assert_eq!(
-            countdown(counting(30_000), every, now).unwrap().1,
-            Some("1m".into())
+            at(State::Breaking { until_ms: now }),
+            card("On a break", None, 1.0, None)
+        );
+        assert_eq!(at(State::Off), None);
+    }
+
+    #[test]
+    fn countdown_says_why_a_break_waits() {
+        let now = 10_000_000;
+        let tz = TimeZone::UTC;
+        let at =
+            |state, busy, paused_until| countdown(&breaks(state, busy, paused_until), now, &tz);
+        assert_eq!(
+            at(State::Held, Busy::Call("Zoom".into()), None),
+            card(
+                "Break after this call",
+                None,
+                1.0,
+                Some("Zoom is using the microphone.")
+            )
         );
         assert_eq!(
-            countdown(counting(0), every, now).unwrap().1,
-            Some("1m".into())
+            at(State::Held, Busy::Call("Camera".into()), None)
+                .unwrap()
+                .help,
+            Some("A camera is on.".into())
         );
         assert_eq!(
-            countdown(State::Waiting, every, now),
-            Some(("Look away in", Some("20m".into()), 0.0))
+            at(State::Held, Busy::Sharing, None),
+            card("Break after you stop sharing", None, 1.0, None)
         );
         assert_eq!(
-            countdown(
-                State::Paused {
-                    since_ms: 0,
-                    at_ms: 300_000
-                },
-                every,
-                now
+            at(State::Held, Busy::Free, None),
+            card("Look away in", Some("1m"), 1.0, None)
+        );
+        // 10_000_000 ms after the epoch is 02:46:40 UTC.
+        assert_eq!(
+            at(
+                State::Held,
+                Busy::Call("Zoom".into()),
+                Some(now + 3_600_000)
             ),
-            Some(("Breaks paused", None, 0.25))
+            card("Breaks paused until", Some("03:46"), 1.0, None)
         );
         assert_eq!(
-            countdown(State::Breaking { until_ms: now }, every, now),
-            Some(("On a break", None, 1.0))
+            at(State::Held, Busy::Free, Some(now)),
+            card("Look away in", Some("1m"), 1.0, None)
         );
-        assert_eq!(countdown(State::Off, every, now), None);
+        assert_eq!(
+            at(State::Counting { since_ms: now }, Busy::Unknown, None),
+            card(
+                "Can't check for calls",
+                None,
+                0.0,
+                Some(
+                    "Breaks wait until Dwell can tell whether you're in a call or sharing your screen."
+                )
+            )
+        );
+        assert_eq!(
+            at(State::Counting { since_ms: now }, Busy::Sharing, None),
+            card("Look away in", Some("20m"), 0.0, None)
+        );
     }
 
     fn texts(rt: &Runtime<Panel>) -> Vec<String> {
@@ -671,12 +830,13 @@ mod tests {
                 "Ctrl+Q"
             };
             assert_eq!(
-                &texts[texts.len() - 7..],
+                &texts[texts.len() - 8..],
                 [
                     "Look away in",
                     "12m",
                     "Open Dashboard",
                     "Sync Now",
+                    "Pause Breaks for 1 Hour",
                     "Settings…",
                     "Quit Dwell",
                     quit
@@ -708,5 +868,74 @@ mod tests {
         rt.frame(0.0);
         assert!(rect(&rt, "panel-breaks").is_none());
         assert_eq!(rect(&rt, "panel-map").unwrap()[3], MAP_H + CARD_H);
+        let pause = rt
+            .elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some("panel-pause"))
+            .cloned()
+            .unwrap();
+        assert!(pause.disabled);
+        assert_eq!(pause.help.as_deref(), Some("Turn on breaks in Settings"));
+    }
+
+    #[test]
+    fn held_and_paused_scenes_say_why_breaks_wait() {
+        for (name, card, toggle) in [
+            (
+                "panel-call",
+                &["Break after this call"][..],
+                "Pause Breaks for 1 Hour",
+            ),
+            (
+                "panel-sharing",
+                &["Break after you stop sharing"],
+                "Pause Breaks for 1 Hour",
+            ),
+            (
+                "panel-paused",
+                &["Breaks paused until", "00:15"],
+                "Resume Breaks",
+            ),
+            (
+                "panel-unknown",
+                &["Can't check for calls"],
+                "Pause Breaks for 1 Hour",
+            ),
+        ] {
+            let mut panel = Panel::new(shared());
+            scene(name)(&mut panel);
+            let mut rt = Runtime::new(panel, view, SIZE, Env::new(true, 2.0));
+            rt.frame(0.0);
+            let texts = texts(&rt);
+            let at = texts.iter().position(|t| t == card[0]).unwrap();
+            assert_eq!(&texts[at..at + card.len()], card, "{name}");
+            assert_eq!(texts[at + card.len() + 2], toggle, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_pause_row_pauses_for_an_hour_and_resumes() {
+        let mut panel = Panel::new(shared());
+        scene("panel")(&mut panel);
+        let shared = panel.shared.clone();
+        let mut rt = Runtime::new(panel, view, SIZE, Env::new(true, 2.0));
+        rt.frame(0.0);
+        let press = |rt: &mut Runtime<Panel>| {
+            let (x, y) = rt.find("panel-pause").unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.1);
+        };
+        let before = crate::platform::now_ms();
+        press(&mut rt);
+        let until = shared.breaks.lock().unwrap().paused_until.unwrap();
+        assert!(
+            (before + 3_600_000..=crate::platform::now_ms() + 3_600_000).contains(&until),
+            "{until}"
+        );
+        assert!(texts(&rt).contains(&"Resume Breaks".to_owned()));
+        press(&mut rt);
+        assert_eq!(shared.breaks.lock().unwrap().paused_until, None);
+        assert!(texts(&rt).contains(&"Pause Breaks for 1 Hour".to_owned()));
     }
 }

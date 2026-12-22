@@ -1,6 +1,7 @@
 //! Deterministic settings, panel and startup failure fixtures.
 
 use crate::breaks::{Breaks, State};
+use crate::busy::Busy;
 use crate::sync::{LastSync, SyncView};
 use crate::ui::dash::{Dash, Overlay};
 use crate::ui::fatal::Fatal;
@@ -193,6 +194,27 @@ pub fn panel(s: &mut Panel) {
 pub fn panel_syncing(s: &mut Panel) {
     panel(s);
     s.sync.running = true;
+}
+pub fn panel_call(s: &mut Panel) {
+    panel(s);
+    let mut breaks = s.shared.breaks.lock().unwrap();
+    breaks.state = State::Held;
+    breaks.busy = Busy::Call("Zoom".into());
+}
+pub fn panel_sharing(s: &mut Panel) {
+    panel(s);
+    let mut breaks = s.shared.breaks.lock().unwrap();
+    breaks.state = State::Held;
+    breaks.busy = Busy::Sharing;
+}
+pub fn panel_paused(s: &mut Panel) {
+    panel(s);
+    s.shared.breaks.lock().unwrap().paused_until =
+        Some(crate::demo::now(&s.shared.tz).as_millisecond() + 35 * 60_000);
+}
+pub fn panel_unknown(s: &mut Panel) {
+    panel(s);
+    s.shared.breaks.lock().unwrap().busy = Busy::Unknown;
 }
 pub fn panel_no_breaks(s: &mut Panel) {
     panel(s);

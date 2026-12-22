@@ -42,3 +42,21 @@ pub enum Seen {
 }
 
 pub type OnSeen = Box<dyn Fn(i64, Seen) + Send>;
+
+/// What the devices say right now; `crate::busy` decides what it means for breaks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Signals {
+    pub mic: Vec<MicUser>,
+    pub camera: bool,
+    /// The screen is captured.
+    pub sharing: bool,
+}
+
+/// A process recording from a microphone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MicUser {
+    /// A macOS bundle ID, or the executable's name.
+    pub id: String,
+    pub name: String,
+    pub pid: i32,
+}

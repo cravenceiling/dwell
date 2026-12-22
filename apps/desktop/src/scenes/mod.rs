@@ -56,6 +56,10 @@ pub const PANEL: Scenes<Panel> = &[
     ("panel", settings::panel),
     ("panel-syncing", settings::panel_syncing),
     ("panel-no-breaks", settings::panel_no_breaks),
+    ("panel-call", settings::panel_call),
+    ("panel-sharing", settings::panel_sharing),
+    ("panel-paused", settings::panel_paused),
+    ("panel-unknown", settings::panel_unknown),
 ];
 
 pub const FATAL: Scenes<Fatal> = &[

@@ -1,0 +1,121 @@
+[
+  {
+    "id": 0,
+    "type": "PipeWire:Interface:Core",
+    "version": 4,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "cookie": 1838521371,
+      "user-name": "user",
+      "host-name": "omarchy",
+      "version": "1.4.7",
+      "name": "pipewire-0",
+      "change-mask": [ "props" ],
+      "props": { "config.name": "pipewire.conf", "core.name": "pipewire-0" }
+    }
+  },
+  {
+    "id": 47,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "max-input-ports": 0,
+      "max-output-ports": 2,
+      "change-mask": [ "input-ports", "output-ports", "state", "props", "params" ],
+      "n-input-ports": 0,
+      "n-output-ports": 2,
+      "state": "suspended",
+      "error": null,
+      "props": {
+        "media.class": "Audio/Source",
+        "node.name": "alsa_input.pci-0000_00_1f.3.analog-stereo",
+        "node.description": "Built-in Audio Analog Stereo",
+        "object.serial": 47
+      }
+    }
+  },
+  {
+    "id": 52,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "max-input-ports": 2,
+      "max-output-ports": 2,
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Audio/Sink",
+        "node.name": "alsa_output.pci-0000_00_1f.3.analog-stereo",
+        "object.serial": 52
+      }
+    }
+  },
+  {
+    "id": 88,
+    "type": "PipeWire:Interface:Client",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "change-mask": [ "props" ],
+      "props": {
+        "application.name": "spotify",
+        "application.process.binary": "spotify",
+        "application.process.id": 2210,
+        "object.serial": 88
+      }
+    }
+  },
+  {
+    "id": 91,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "max-input-ports": 0,
+      "max-output-ports": 2,
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Stream/Output/Audio",
+        "node.name": "spotify",
+        "client.id": 88,
+        "object.serial": 91
+      }
+    }
+  },
+  {
+    "id": 95,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "state": "idle",
+      "error": null,
+      "props": {
+        "media.class": "Stream/Input/Audio",
+        "node.name": "Firefox",
+        "application.name": "Firefox",
+        "application.process.binary": "firefox",
+        "application.process.id": "3001",
+        "object.serial": 95
+      }
+    }
+  },
+  {
+    "id": 96,
+    "type": "PipeWire:Interface:Metadata",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "props": { "metadata.name": "default" },
+    "metadata": [ { "subject": 0, "key": "default.audio.sink", "type": "Spa:String:JSON", "value": { "name": "alsa_output.pci-0000_00_1f.3.analog-stereo" } } ]
+  },
+  {
+    "id": 97,
+    "type": "PipeWire:Interface:Link",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": { "output-node-id": 91, "input-node-id": 52, "state": "active", "props": { "link.output.node": 91, "link.input.node": 52 } }
+  }
+]
