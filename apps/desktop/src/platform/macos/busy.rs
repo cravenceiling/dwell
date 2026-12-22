@@ -13,20 +13,25 @@ use std::ptr::NonNull;
 
 pub fn signals() -> Result<Signals, String> {
     autoreleasepool(|_| {
-        let mic = mic_users()?;
-        let camera = camera_running()?;
-        // The Window Server shows its StatusIndicator while anything captures the screen, and also
-        // while anything records the microphone; nothing else visible without the Screen
-        // Recording permission tells the two apart. A dictation app's microphone explains it;
-        // any other microphone user holds breaks as sharing until it counts as a call. Display
-        // mirroring is no sign of presenting: Macs mirror to a desk monitor all day.
-        let sharing = capture_indicator()? && !mic.iter().any(crate::busy::ignored);
-        Ok(Signals {
-            mic,
-            camera,
-            sharing,
-        })
+        Ok(reading(
+            mic_users()?,
+            camera_running()?,
+            capture_indicator()?,
+        ))
     })
+}
+
+/// The Window Server shows its StatusIndicator while anything captures the screen, and also while
+/// anything records the microphone, Hex's dictation included. Nothing visible without the Screen
+/// Recording permission tells the two apart, so a lit indicator is always sharing, even while Hex
+/// dictates: dictating during a share must not let a break cover the shared screen. Display
+/// mirroring is no sign of presenting: Macs mirror to a desk monitor all day.
+fn reading(mic: Vec<MicUser>, camera: bool, indicator: bool) -> Signals {
+    Signals {
+        mic,
+        camera,
+        sharing: indicator,
+    }
 }
 
 #[repr(C)]
@@ -239,11 +244,11 @@ fn camera_running() -> Result<bool, String> {
 }
 
 fn capture_indicator() -> Result<bool, String> {
-    let windows = CGWindowListCopyWindowInfo(
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
-        0,
-    )
-    .ok_or("The window list is unavailable")?;
+    // Every window, not only those on screen: over a full-screen app the menu bar hides and the
+    // indicator sits above the display's top edge. macOS 26 still counts it as on screen, but
+    // nothing promises that, and the full list costs the same. No indicator exists while idle.
+    let windows = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, 0)
+        .ok_or("The window list is unavailable")?;
     // CGWindow's immutable CF collections are toll-free bridged Foundation collections.
     let windows = unsafe { &*((&*windows as *const CFArray).cast::<NSArray>()) };
     Ok(windows.iter().any(|window| {
@@ -257,6 +262,24 @@ fn capture_indicator() -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::busy::{Busy, Detector};
+
+    #[test]
+    fn a_lit_indicator_is_sharing_even_while_hex_dictates() {
+        let hex = MicUser {
+            id: "com.kitlangton.Hex".into(),
+            name: "Hex".into(),
+            pid: 20,
+        };
+        let signals = reading(vec![hex.clone()], false, true);
+        assert!(signals.sharing);
+        let mut detector = Detector::default();
+        assert_eq!(detector.busy(0, &Ok(signals)), Busy::Sharing);
+        assert_eq!(
+            detector.busy(60_000, &Ok(reading(vec![hex], false, false))),
+            Busy::Free
+        );
+    }
 
     /// Prints what the break ticker would see each second; start and stop a microphone recorder or
     /// a screen capture meanwhile.

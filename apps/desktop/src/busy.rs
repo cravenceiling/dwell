@@ -7,8 +7,10 @@ use std::collections::HashMap;
 pub enum Busy {
     #[default]
     Free,
-    /// The app on the microphone, or "Camera".
+    /// The app on the microphone.
     Call(String),
+    /// A camera is on.
+    Camera,
     /// The screen is captured.
     Sharing,
     /// Detection failed. Breaks hold rather than risk covering a shared screen.
@@ -18,25 +20,34 @@ pub enum Busy {
 /// Hex's meeting thresholds: a known call app counts after 2 s on the microphone, any other app
 /// after 20 s, since voice notes and dictation open it for seconds while calls hold it for minutes.
 const CALL_APP_MS: i64 = 2_000;
-const OTHER_APP_MS: i64 = 20_000;
+pub const OTHER_APP_MS: i64 = 20_000;
 
+/// Start a fresh `Detector` whenever readings stop, so a gap never looks like a free microphone.
 #[derive(Default)]
 pub struct Detector {
     /// When each app's current run on the microphone began.
     since: HashMap<String, i64>,
+    /// The previous reading succeeded, so `since` holds every app on the microphone.
+    following: bool,
 }
 
 impl Detector {
     pub fn busy(&mut self, now: i64, signals: &Result<Signals, String>) -> Busy {
         let Ok(signals) = signals else {
-            self.since.clear();
+            *self = Self::default();
             return Busy::Unknown;
+        };
+        // An app already on the microphone at the first reading may have been there for an hour.
+        let began = if std::mem::replace(&mut self.following, true) {
+            now
+        } else {
+            now - OTHER_APP_MS
         };
         let users: Vec<&MicUser> = signals.mic.iter().filter(|u| !ignored(u)).collect();
         self.since.retain(|id, _| users.iter().any(|u| u.id == *id));
         let mut call = None;
         for user in users {
-            let since = self.since.entry(user.id.clone()).or_insert(now);
+            let since = self.since.entry(user.id.clone()).or_insert(began);
             *since = (*since).min(now);
             let app = call_app(&user.id, &user.name);
             let after = if app.is_some() {
@@ -50,7 +61,7 @@ impl Detector {
         }
         match call {
             Some(name) => Busy::Call(name),
-            None if signals.camera => Busy::Call("Camera".into()),
+            None if signals.camera => Busy::Camera,
             None if signals.sharing => Busy::Sharing,
             None => Busy::Free,
         }
@@ -58,7 +69,7 @@ impl Detector {
 }
 
 /// Dwell itself and dictation apps never make a call.
-pub fn ignored(user: &MicUser) -> bool {
+fn ignored(user: &MicUser) -> bool {
     let id = user.id.to_ascii_lowercase();
     user.pid == std::process::id() as i32
         || [
@@ -254,6 +265,7 @@ mod tests {
         let chrome = user("com.google.Chrome.helper", "Google Chrome Helper", 11);
         let memo = user("com.apple.VoiceMemos", "Voice Memos", 12);
         let mut d = Detector::default();
+        assert_eq!(d.busy(-1_000, &mic(&[])), Busy::Free);
         assert_eq!(d.busy(0, &mic(&[&zoom])), Busy::Free);
         assert_eq!(d.busy(1_999, &mic(&[&zoom])), Busy::Free);
         assert_eq!(d.busy(2_000, &mic(&[&zoom])), Busy::Call("Zoom".into()));
@@ -261,6 +273,7 @@ mod tests {
         assert_eq!(d.busy(4_000, &mic(&[&zoom])), Busy::Free);
 
         let mut d = Detector::default();
+        assert_eq!(d.busy(-1_000, &mic(&[])), Busy::Free);
         assert_eq!(d.busy(0, &mic(&[&chrome])), Busy::Free);
         assert_eq!(
             d.busy(2_000, &mic(&[&chrome])),
@@ -268,10 +281,27 @@ mod tests {
         );
 
         let mut d = Detector::default();
+        assert_eq!(d.busy(-1_000, &mic(&[])), Busy::Free);
         assert_eq!(d.busy(0, &mic(&[&memo])), Busy::Free);
         assert_eq!(d.busy(19_999, &mic(&[&memo])), Busy::Free);
         assert_eq!(
             d.busy(20_000, &mic(&[&memo])),
+            Busy::Call("Voice Memos".into())
+        );
+    }
+
+    #[test]
+    fn an_app_already_on_the_microphone_counts_at_the_first_reading() {
+        let memo = user("com.apple.VoiceMemos", "Voice Memos", 12);
+        let mut d = Detector::default();
+        assert_eq!(d.busy(0, &mic(&[&memo])), Busy::Call("Voice Memos".into()));
+        // A failed reading loses track, so the next one starts over.
+        assert_eq!(
+            d.busy(1_000, &Err("pw-dump: timed out".into())),
+            Busy::Unknown
+        );
+        assert_eq!(
+            d.busy(2_000, &mic(&[&memo])),
             Busy::Call("Voice Memos".into())
         );
     }
@@ -301,7 +331,7 @@ mod tests {
                 sharing,
             })
         };
-        assert_eq!(d.busy(0, &signals(true, true)), Busy::Call("Camera".into()));
+        assert_eq!(d.busy(0, &signals(true, true)), Busy::Camera);
         assert_eq!(d.busy(0, &signals(false, true)), Busy::Sharing);
         assert_eq!(d.busy(0, &signals(false, false)), Busy::Free);
         assert_eq!(d.busy(0, &Err("pw-dump: not found".into())), Busy::Unknown);

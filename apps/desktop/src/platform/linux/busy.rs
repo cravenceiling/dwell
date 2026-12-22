@@ -1,48 +1,61 @@
-//! PipeWire's graph, polled with `pw-dump`: a running audio capture stream names who records the
-//! microphone, and a running video capture stream is a screen share or a camera.
+//! PipeWire's graph, read with `pw-dump` whenever breaks need it: a running audio capture stream
+//! names who records the microphone, and running video is a camera or a screen capture.
+//!
+//! X11 apps capture the screen without PipeWire (Zoom and Teams use XShm there), so on X11 only
+//! the microphone and camera hold breaks.
 
 use crate::platform::{MicUser, Signals};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, Once};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const EVERY: Duration = Duration::from_secs(3);
-/// A `pw-dump` that hangs leaves the last answer this old, which then no longer counts.
-const STALE: Duration = Duration::from_secs(15);
+/// PipeWire answers in milliseconds; a `pw-dump` stuck on it counts as failed detection.
+const TIMEOUT: Duration = Duration::from_secs(1);
 
-static LATEST: Mutex<Option<(Instant, Result<Signals, String>)>> = Mutex::new(None);
-
-/// The latest poll. A `pw-dump` that runs for each break tick would spawn a process every second.
 pub fn signals() -> Result<Signals, String> {
-    static POLL: Once = Once::new();
-    POLL.call_once(|| {
-        std::thread::spawn(|| {
-            loop {
-                let signals = dump();
-                *LATEST.lock().unwrap() = Some((Instant::now(), signals));
-                std::thread::sleep(EVERY);
-            }
-        });
-    });
-    match &*LATEST.lock().unwrap() {
-        Some((at, signals)) if at.elapsed() < STALE => signals.clone(),
-        Some(_) => Err("pw-dump stopped answering".into()),
-        None => Err("pw-dump has not answered yet".into()),
-    }
+    parse(&run(&mut Command::new("pw-dump"))?)
 }
 
-fn dump() -> Result<Signals, String> {
-    let output = Command::new("pw-dump")
+/// The command's output. One that fails or outlives `TIMEOUT` is an error, killed and reaped.
+fn run(command: &mut Command) -> Result<Vec<u8>, String> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let late = || format!("{name} did not answer within {TIMEOUT:?}");
+    let mut child = command
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("can't run pw-dump: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("pw-dump failed: {}", output.status));
+        .spawn()
+        .map_err(|e| format!("can't run {name}: {e}"))?;
+    let deadline = Instant::now() + TIMEOUT;
+    // A thread drains the output, which outgrows the pipe's buffer, while this one keeps time.
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = tx.send(stdout.read_to_end(&mut output).map(|_| output));
+    });
+    let output = rx.recv_timeout(TIMEOUT);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(late());
+            }
+        }
+    };
+    if !status.success() {
+        return Err(format!("{name} failed: {status}"));
     }
-    parse(&output.stdout)
+    match output {
+        Ok(output) => output.map_err(|e| format!("can't read {name}: {e}")),
+        Err(_) => Err(late()),
+    }
 }
 
 fn parse(json: &[u8]) -> Result<Signals, String> {
@@ -61,29 +74,66 @@ fn parse(json: &[u8]) -> Result<Signals, String> {
             .get(key)
             .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
     };
-    let clients: HashMap<i64, Value> = objects
-        .iter()
-        .filter(|o| o["type"] == "PipeWire:Interface:Client")
+    let of_type = |kind: &'static str| objects.iter().filter(move |o| o["type"] == kind);
+    let clients: HashMap<i64, Value> = of_type("PipeWire:Interface:Client")
         .filter_map(|o| Some((o["id"].as_i64()?, props(o))))
         .collect();
+    let nodes: HashMap<i64, Value> = of_type("PipeWire:Interface:Node")
+        .filter_map(|o| Some((o["id"].as_i64()?, props(o))))
+        .collect();
+    // Each link's (output node, input node).
+    let links: Vec<(i64, i64)> = of_type("PipeWire:Interface:Link")
+        .filter_map(|o| {
+            Some((
+                o.pointer("/info/output-node-id")?.as_i64()?,
+                o.pointer("/info/input-node-id")?.as_i64()?,
+            ))
+        })
+        .collect();
+    // A V4L2 or libcamera device. Any other video source, such as a portal's screen cast, is a
+    // capture.
+    let camera = |props: &Value| {
+        matches!(
+            text(props, "device.api").as_deref(),
+            Some("v4l2" | "libcamera")
+        )
+    };
     let mut signals = Signals::default();
-    for node in objects
-        .iter()
-        .filter(|o| o["type"] == "PipeWire:Interface:Node")
+    for node in of_type("PipeWire:Interface:Node")
         .filter(|o| o.pointer("/info/state").and_then(Value::as_str) == Some("running"))
     {
         let node_props = props(node);
+        // Apps may qualify a stream's class, as in Stream/Input/Audio/Internal.
         let class = text(&node_props, "media.class").unwrap_or_default();
         let name = text(&node_props, "node.name").unwrap_or_default();
-        // xdg-desktop-portal-hyprland's screen cast source.
-        if class == "Stream/Input/Video" || name.starts_with("xdph-streaming-") {
-            signals.sharing = true;
+        if class.starts_with("Video/Source") || class.starts_with("Stream/Output/Video") {
+            if camera(&node_props) {
+                signals.camera = true;
+            } else {
+                signals.sharing = true;
+            }
+            continue;
+        }
+        if class.starts_with("Stream/Input/Video") {
+            // An app reading video reads a camera only if every source it reads is one; a source
+            // that can't be told apart counts as a screen capture.
+            let mut sources = links
+                .iter()
+                .filter(|&&(_, input)| Some(input) == node["id"].as_i64())
+                .map(|(output, _)| nodes.get(output).is_some_and(camera))
+                .peekable();
+            if sources.peek().is_some() && sources.all(|camera| camera) {
+                signals.camera = true;
+            } else {
+                signals.sharing = true;
+            }
+            continue;
         }
         // A stream recording an output's monitor, such as a meeting recorder's, is no microphone.
         let monitor = node_props
             .get("stream.capture.sink")
             .is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
-        if class != "Stream/Input/Audio" || monitor {
+        if !class.starts_with("Stream/Input/Audio") || monitor {
             continue;
         }
         let client = int(&node_props, "client.id")
@@ -154,6 +204,56 @@ mod tests {
                 camera: false,
                 sharing: true,
             }
+        );
+    }
+
+    #[test]
+    fn a_camera_in_a_call_is_no_screen_share() {
+        assert_eq!(
+            fixture("pw-dump-camera"),
+            Signals {
+                mic: Vec::new(),
+                camera: true,
+                sharing: false,
+            }
+        );
+    }
+
+    #[test]
+    fn video_from_an_unknown_source_counts_as_sharing() {
+        let stream = br#"[{"id": 5, "type": "PipeWire:Interface:Node",
+            "info": {"state": "running", "props": {"media.class": "Stream/Input/Video"}}}]"#;
+        assert_eq!(
+            parse(stream),
+            Ok(Signals {
+                mic: Vec::new(),
+                camera: false,
+                sharing: true,
+            })
+        );
+    }
+
+    #[test]
+    fn a_command_that_hangs_is_killed_and_fails() {
+        let start = Instant::now();
+        assert_eq!(
+            run(Command::new("sleep").arg("10")),
+            Err("sleep did not answer within 1s".into())
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(
+            run(&mut Command::new("dwell-no-such-command"))
+                .unwrap_err()
+                .starts_with("can't run dwell-no-such-command: ")
+        );
+        assert_eq!(
+            run(Command::new("sh").args(["-c", "exit 3"])),
+            Err("sh failed: exit status: 3".into())
+        );
+        // More than a pipe's buffer holds.
+        assert_eq!(
+            run(Command::new("head").args(["-c", "300000", "/dev/zero"])).map(|out| out.len()),
+            Ok(300_000)
         );
     }
 

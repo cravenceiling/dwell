@@ -18,6 +18,40 @@
     }
   },
   {
+    "id": 205,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "max-input-ports": 1,
+      "max-output-ports": 0,
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Stream/Input/Video",
+        "node.name": "chromium",
+        "application.name": "Chromium",
+        "application.process.binary": "chromium",
+        "client.id": 130,
+        "object.serial": 205
+      }
+    }
+  },
+  {
+    "id": 206,
+    "type": "PipeWire:Interface:Link",
+    "version": 3,
+    "permissions": [ "r", "x" ],
+    "info": {
+      "output-node-id": 201,
+      "output-port-id": 202,
+      "input-node-id": 205,
+      "input-port-id": 207,
+      "state": "active",
+      "error": null
+    }
+  },
+  {
     "id": 210,
     "type": "PipeWire:Interface:Node",
     "version": 3,
@@ -27,7 +61,10 @@
       "error": null,
       "props": {
         "media.class": "Video/Source",
+        "device.api": "v4l2",
+        "factory.name": "api.v4l2.source",
         "node.name": "v4l2_input.pci-0000_00_14.0-usb-0_6_1.0",
+        "object.path": "v4l2:/dev/video0",
         "object.serial": 210
       }
     }

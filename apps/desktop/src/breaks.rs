@@ -9,6 +9,9 @@ pub const STALE_MS: i64 = 30_000;
 /// never lands the moment a call ends or while detection flickers.
 const FREE_MS: i64 = 60_000;
 const PAUSE_MS: i64 = 3_600_000;
+/// Calls and shares are read from this long before a break is due: the free minute it waits for,
+/// and before that the longest an app needs on the microphone to count as a call.
+const LOOKAHEAD_MS: i64 = FREE_MS + crate::busy::OTHER_APP_MS;
 
 /// `Held` is a break that came due while the user was busy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +91,24 @@ impl Breaks {
 
     pub fn resume(&mut self) {
         self.paused_until = None;
+    }
+
+    /// Whether a call or share could change what breaks do now, so the devices are worth reading.
+    pub fn watches_busy(&self, now: i64) -> bool {
+        let due_soon = |since_ms: i64| now - since_ms >= self.config.every_ms - LOOKAHEAD_MS;
+        match self.state {
+            State::Held | State::Breaking { .. } => true,
+            State::Counting { since_ms } => due_soon(since_ms),
+            // Coming back before the cutoff resumes this count.
+            State::Paused { since_ms, at_ms } => due_soon(since_ms) && now - at_ms < self.cutoff_ms,
+            State::Off | State::Waiting => false,
+        }
+    }
+
+    /// Takes back a break that was about to show; it waits for a free minute like any held one.
+    pub fn hold(&mut self, now: i64) {
+        self.state = State::Held;
+        self.busy_at = Some(now);
     }
 
     pub fn seen(&mut self, now: i64, seen: Seen) -> Option<Action> {
@@ -208,6 +229,8 @@ impl Breaks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::busy::Detector;
+    use crate::platform::{MicUser, Signals};
     fn enabled() -> Breaks {
         Breaks::new(BreakReminder {
             enabled: true,
@@ -560,6 +583,117 @@ mod tests {
         b.tick(1_200_000, call());
         assert_eq!(b.seen(1_205_000, Seen::Away), None);
         assert_eq!(b.state, State::Waiting);
+    }
+
+    #[test]
+    fn a_break_held_at_the_last_moment_waits_for_a_free_minute() {
+        let mut b = enabled();
+        present(&mut b, 0, 1_300_000);
+        assert_eq!(
+            b.tick(1_200_000, Busy::Free),
+            Some(Action::Show {
+                until_ms: 1_220_000,
+                break_ms: 20_000
+            })
+        );
+        b.hold(1_200_000);
+        assert_eq!(b.state, State::Held);
+        // Past the break's end it is still waiting, not taken.
+        assert_eq!(b.tick(1_220_000, Busy::Free), None);
+        assert_eq!(b.tick(1_259_999, Busy::Free), None);
+        assert_eq!(b.state, State::Held);
+        assert_eq!(
+            b.tick(1_260_000, Busy::Free),
+            Some(Action::Show {
+                until_ms: 1_280_000,
+                break_ms: 20_000
+            })
+        );
+    }
+
+    #[test]
+    fn devices_are_read_only_near_a_break() {
+        let mut b = enabled();
+        assert!(!b.watches_busy(0));
+        present(&mut b, 0, 0);
+        let first = 1_200_000 - LOOKAHEAD_MS;
+        assert!(!b.watches_busy(first - 1));
+        assert!(b.watches_busy(first));
+        assert!(b.watches_busy(5_000_000));
+        b.state = State::Paused {
+            since_ms: 0,
+            at_ms: 1_200_000,
+        };
+        assert!(b.watches_busy(1_200_000 + b.cutoff_ms - 1));
+        assert!(!b.watches_busy(1_200_000 + b.cutoff_ms));
+        b.state = State::Paused {
+            since_ms: 0,
+            at_ms: 100_000,
+        };
+        assert!(!b.watches_busy(first));
+        for state in [State::Held, State::Breaking { until_ms: 0 }] {
+            b.state = state;
+            assert!(b.watches_busy(0));
+        }
+        b.state = State::Waiting;
+        assert!(!b.watches_busy(5_000_000));
+        assert!(!Breaks::default().watches_busy(5_000_000));
+    }
+
+    /// The break ticker's loop: read only while it matters, and start over after a gap.
+    fn run(b: &mut Breaks, from: i64, to: i64, signals: &Result<Signals, String>) -> Vec<Action> {
+        let mut detector = Detector::default();
+        let mut actions = Vec::new();
+        for now in (from..=to).step_by(1_000) {
+            let busy = if b.watches_busy(now) {
+                detector.busy(now, signals)
+            } else {
+                detector = Detector::default();
+                Busy::Free
+            };
+            actions.extend(b.tick(now, busy));
+        }
+        actions
+    }
+
+    #[test]
+    fn a_call_that_began_before_the_readings_holds_the_break() {
+        for app in [
+            ("us.zoom.xos", "zoom.us"),
+            ("com.apple.VoiceMemos", "Voice Memos"),
+        ] {
+            let signals = Ok(Signals {
+                mic: vec![MicUser {
+                    id: app.0.into(),
+                    name: app.1.into(),
+                    pid: 10,
+                }],
+                camera: false,
+                sharing: false,
+            });
+            let mut b = enabled();
+            present(&mut b, 0, 1_300_000);
+            assert_eq!(run(&mut b, 0, 1_300_000, &signals), [], "{app:?}");
+            assert_eq!(b.state, State::Held, "{app:?}");
+            assert!(matches!(b.busy, Busy::Call(_)), "{app:?}");
+        }
+    }
+
+    #[test]
+    fn a_first_reading_after_the_break_is_due_still_sees_the_call() {
+        let signals = Ok(Signals {
+            mic: vec![MicUser {
+                id: "us.zoom.xos".into(),
+                name: "zoom.us".into(),
+                pid: 10,
+            }],
+            camera: false,
+            sharing: false,
+        });
+        let mut b = enabled();
+        present(&mut b, 0, 1_250_000);
+        assert_eq!(run(&mut b, 1_250_000, 1_250_000, &signals), []);
+        assert_eq!(b.state, State::Held);
     }
 
     #[test]

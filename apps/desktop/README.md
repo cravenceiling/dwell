@@ -158,7 +158,7 @@ Appearance and reduced motion follow the system. App colours come from installed
 
 ## Look-away reminders
 
-Turn on Settings > General > Look-away reminders to dim every screen after continuous screen time. The default is every 20 minutes for 20 seconds. Choose every 20, 30, 45 or 60 minutes and a break of 20 seconds, 1, 2 or 5 minutes. Reminders start off and stay on this device; they never sync. Media playback counts as screen time, including full-screen video. Three minutes away restarts the interval. Skip restarts it too. Lock and sleep dismiss a break; a short pause keeps an interval already counting, and three minutes paused restarts it.
+Turn on Settings > General > Look-away reminders to dim every screen after continuous screen time. The default is every 20 minutes for 20 seconds. Choose every 20, 30, 45 or 60 minutes and a break of 20 seconds, 1, 2 or 5 minutes. Reminders start off and stay on this device; they never sync. Media playback counts as screen time, including full-screen video. Three minutes away restarts the interval. Skip restarts it too. Lock and sleep dismiss a break; a short pause keeps an interval already counting, and three minutes paused restarts it. A break that comes due during a call or a screen share, or while breaks are paused from the menu, waits until a minute after it ends; a call or share that starts during a break hides it. An app on the microphone, a running camera and any screen capture count. On X11, apps capture the screen without PipeWire, so only the microphone and camera hold breaks there.
 
 | Platform | Escape | Fade | Display coverage |
 |---|---|---|---|

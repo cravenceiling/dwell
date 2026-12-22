@@ -225,11 +225,12 @@ pub fn countdown(breaks: &Breaks, now_ms: i64, tz: &TimeZone) -> Option<Card> {
         (Busy::Call(app), State::Held) => card(
             "Break after this call",
             None,
-            Some(if app == "Camera" {
-                "A camera is on.".into()
-            } else {
-                format!("{app} is using the microphone.")
-            }),
+            Some(format!("{app} is using the microphone.")),
+        ),
+        (Busy::Camera, State::Held) => card(
+            "Break after this call",
+            None,
+            Some("A camera is on.".into()),
         ),
         (Busy::Sharing, State::Held) => card("Break after you stop sharing", None, None),
         (_, State::Paused { .. }) => card("Breaks paused", None, None),
@@ -750,9 +751,7 @@ mod tests {
             )
         );
         assert_eq!(
-            at(State::Held, Busy::Call("Camera".into()), None)
-                .unwrap()
-                .help,
+            at(State::Held, Busy::Camera, None).unwrap().help,
             Some("A camera is on.".into())
         );
         assert_eq!(

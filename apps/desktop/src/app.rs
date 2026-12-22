@@ -76,13 +76,18 @@ impl Shared {
         ui.dash.update_if(move |d, _| {
             let ui = d.shared.ui.get().unwrap();
             match action {
-                Action::Show { .. } => {
-                    // The ticker read the devices before deciding; a capture that started since
-                    // must still keep the overlay off a shared screen.
+                Action::Show { until_ms, .. } => {
+                    // The ticker read the devices before deciding, but the UI thread runs this
+                    // when it gets to it: a capture that started since must still keep the
+                    // overlay off a shared screen.
                     match platform::signals() {
                         Ok(signals) if !signals.sharing => {}
                         held => {
                             eprintln!("dwell: break held at the last moment: {held:?}");
+                            let mut breaks = d.shared.breaks.lock().unwrap();
+                            if breaks.state == (State::Breaking { until_ms }) {
+                                breaks.hold(platform::now_ms());
+                            }
                             return false;
                         }
                     }
@@ -657,15 +662,16 @@ fn break_ticker(shared: Arc<Shared>) -> Sender<()> {
         let mut detector = Detector::default();
         while stopped.recv_timeout(Duration::from_secs(1)) == Err(mpsc::RecvTimeoutError::Timeout) {
             let now = platform::now_ms();
-            let busy = if shared.breaks.lock().unwrap().state == State::Off {
-                Busy::Free
-            } else {
+            let busy = if shared.breaks.lock().unwrap().watches_busy(now) {
                 let signals = platform::signals();
                 let busy = detector.busy(now, &signals);
                 if busy != shared.breaks.lock().unwrap().busy {
                     eprintln!("dwell: breaks see {busy:?} ({signals:?})");
                 }
                 busy
+            } else {
+                detector = Detector::default();
+                Busy::Free
             };
             let mut breaks = shared.breaks.lock().unwrap();
             let action = breaks.tick(now, busy);

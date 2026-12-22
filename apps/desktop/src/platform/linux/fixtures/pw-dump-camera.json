@@ -1,0 +1,57 @@
+[
+  {
+    "id": 210,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "max-input-ports": 0,
+      "max-output-ports": 1,
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Video/Source",
+        "device.api": "v4l2",
+        "factory.name": "api.v4l2.source",
+        "node.name": "v4l2_input.pci-0000_00_14.0-usb-0_6_1.0",
+        "node.description": "Integrated Camera (V4L2)",
+        "object.path": "v4l2:/dev/video0",
+        "object.serial": 210
+      }
+    }
+  },
+  {
+    "id": 215,
+    "type": "PipeWire:Interface:Node",
+    "version": 3,
+    "permissions": [ "r", "w", "x", "m" ],
+    "info": {
+      "max-input-ports": 1,
+      "max-output-ports": 0,
+      "state": "running",
+      "error": null,
+      "props": {
+        "media.class": "Stream/Input/Video",
+        "node.name": "chromium",
+        "application.name": "Chromium",
+        "application.process.binary": "chromium",
+        "client.id": 130,
+        "object.serial": 215
+      }
+    }
+  },
+  {
+    "id": 216,
+    "type": "PipeWire:Interface:Link",
+    "version": 3,
+    "permissions": [ "r", "x" ],
+    "info": {
+      "output-node-id": 210,
+      "output-port-id": 211,
+      "input-node-id": 215,
+      "input-port-id": 217,
+      "state": "active",
+      "error": null
+    }
+  }
+]
