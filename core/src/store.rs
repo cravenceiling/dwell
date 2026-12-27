@@ -76,7 +76,6 @@ const MIGRATIONS: &[&str] = &[
     INSERT INTO meta (key, value) VALUES ('p2p_migrate_accounts', '1');
 "#,
     "ALTER TABLE peers ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;",
-    "CREATE INDEX IF NOT EXISTS spans_len ON spans (end_ms - start_ms);",
 ];
 
 pub mod meta {
@@ -182,6 +181,15 @@ impl Store {
         conn.pragma_update(None, "secure_delete", "ON")?;
         conn.pragma_update(None, "journal_size_limit", 0)?;
         migrate(&mut conn, path)?;
+        // Not a migration, so the schema version stays put: an older build
+        // still opens the file, and SQLite keeps the index current on its
+        // writes too. `spans_between` is correct without it, only slower, so a
+        // handle that can't build it now still opens and retries next time.
+        if let Err(e) =
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS spans_len ON spans (end_ms - start_ms)")
+        {
+            eprintln!("Dwell: could not index span lengths, range reads stay slower: {e}");
+        }
 
         let existing: Option<String> = conn
             .query_row(
@@ -1421,7 +1429,17 @@ mod tests {
                 .conn
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            4
+            3
+        );
+        assert!(
+            store
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'spans_len')",
+                    [],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap()
         );
         assert_eq!(store.meta("p2p_migrate_accounts").unwrap(), None);
         assert_eq!(store.meta_i64(meta::PULL_CURSOR).unwrap(), 0);
@@ -1517,6 +1535,13 @@ mod tests {
         };
         assert!(store.merge_remote(generation, &batch, None).unwrap());
         assert_eq!(ids(&store), ["five-days", "three-days", "zero-inside"]);
+        // A handle that could not build the index reads the same spans.
+        store.conn.execute_batch("DROP INDEX spans_len").unwrap();
+        assert_eq!(ids(&store), ["five-days", "three-days", "zero-inside"]);
+        store
+            .conn
+            .execute_batch("CREATE INDEX spans_len ON spans (end_ms - start_ms)")
+            .unwrap();
         assert_eq!(
             store
                 .spans_between(start, start + DAY, Some("phone"))
