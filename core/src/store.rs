@@ -496,22 +496,17 @@ impl Store {
         Ok(true)
     }
 
-    /// Applies a batch of spans from another device (the highest `rev` wins)
-    /// and moves the pull cursor past it, unless the sync config changed since
-    /// `generation`. Returns whether it wrote.
-    pub fn merge_remote(
-        &mut self,
-        generation: i64,
-        batch: &crate::sync::Batch,
-        position: Option<(&str, i64)>,
-    ) -> Result<bool> {
+    /// Applies a batch of spans from a LAN peer (the highest `rev` wins),
+    /// unless the sync config changed since `generation`. Returns whether it
+    /// wrote.
+    pub fn merge_remote(&mut self, generation: i64, batch: &crate::sync::Batch) -> Result<bool> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !same_generation(&tx, generation)? {
             return Ok(false);
         }
-        Self::merge(&tx, &self.device_id, batch, position)?;
+        Self::merge(&tx, &self.device_id, batch, None)?;
         tx.commit()?;
         Ok(true)
     }
@@ -1527,9 +1522,12 @@ mod tests {
                 .collect(),
             filters: None,
         };
-        store
-            .merge_remote(generation, &batch, Some((meta::PULL_CURSOR, 27)))
-            .unwrap();
+        assert_eq!(
+            store
+                .merge_pulled(generation, &[(Some(batch), 27)])
+                .unwrap(),
+            Some(1)
+        );
         assert_eq!(
             store.vector(account).unwrap(),
             Vector::from([("legacy".into(), 17), ("remote".into(), 4)])

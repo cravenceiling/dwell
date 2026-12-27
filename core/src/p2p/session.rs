@@ -79,11 +79,7 @@ impl Session<'_> {
             spans: vec![],
             filters: Some(hello.filters.clone()),
         };
-        if !self
-            .inner
-            .store()
-            .merge_remote(self.generation, &batch, None)?
-        {
+        if !self.inner.store().merge_remote(self.generation, &batch)? {
             return Err(network("sync config changed"));
         }
         self.inner.finish_scrub();
@@ -119,11 +115,7 @@ impl Session<'_> {
                 Message::Batch(envelope) => {
                     let batch = self.keys.open(&envelope)?;
                     let own = batch.device.id == self.inner.store().device_id;
-                    if !self
-                        .inner
-                        .store()
-                        .merge_remote(self.generation, &batch, None)?
-                    {
+                    if !self.inner.store().merge_remote(self.generation, &batch)? {
                         return Err(network("sync config changed"));
                     }
                     if batch.filters.is_some() {
