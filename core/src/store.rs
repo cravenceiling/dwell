@@ -179,6 +179,10 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "secure_delete", "ON")?;
+        // Sorts and statement journals would otherwise spill to temp files,
+        // with hidden domain names in them, during a filter scrub. VACUUM runs
+        // on its own connection, so it still builds its copy on disk.
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "journal_size_limit", 0)?;
         migrate(&mut conn, path)?;
 
@@ -1660,11 +1664,11 @@ mod tests {
             (&own, "o5", Some("keep.org"), 5),
             (&own, "o6", None, 6),
             (&own, "o7", Some("notexample.com"), 7),
-            (&own, "o8", Some("b.example.com"), 8),
+            (&own, "o8", Some("q\"uo\\te.example.com"), 8),
             ("phone", "p1", Some("mail.example.com"), 40),
             ("phone", "p2", Some("keep.org"), 41),
             ("phone", "p3", Some("example.com"), 42),
-            ("phone", "p4", Some("a.example.com"), 43),
+            ("phone", "p4", Some("bücher.\"a\\.example.com"), 43),
         ];
         for (i, (device, id, domain, rev)) in spans.into_iter().enumerate() {
             store
@@ -1688,6 +1692,7 @@ mod tests {
             (3, ""),
             (4, "c.example.com"),
             (5, "example.com"),
+            (6, "café.example.com"),
         ] {
             store.add_hint(at, "chrome", true, domain).unwrap();
         }
@@ -1789,7 +1794,7 @@ mod tests {
         );
         assert_eq!(
             after.3.iter().filter(|r| r.ends_with("Text(\"\")")).count(),
-            4
+            5
         );
     }
 
