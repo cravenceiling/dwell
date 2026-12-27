@@ -602,6 +602,7 @@ dependencies = [
  "base64",
  "chacha20poly1305",
  "dwell-server",
+ "flume",
  "hex",
  "hkdf",
  "hmac",

@@ -3,7 +3,7 @@ mod session;
 mod wire;
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
@@ -132,6 +132,7 @@ pub(crate) struct Peers {
     limits: Arc<Limits>,
     listener: Mutex<Option<JoinHandle<()>>>,
     coordinator: Mutex<Option<JoinHandle<()>>>,
+    wake: Mutex<Option<flume::Sender<()>>>,
     failures: Mutex<HashMap<SocketAddr, Instant>>,
     nearby: Mutex<HashMap<String, (SocketAddr, Instant)>>,
     port: Option<u16>,
@@ -191,6 +192,7 @@ impl Peers {
             limits: Arc::default(),
             listener: Mutex::new(None),
             coordinator: Mutex::new(None),
+            wake: Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
             nearby: Mutex::new(HashMap::new()),
             port,
@@ -214,10 +216,6 @@ impl Peers {
                                     })
                                 }) =>
                             {
-                                if let Err(error) = stream.set_nonblocking(false) {
-                                    eprintln!("Dwell: peer socket: {error}");
-                                    continue;
-                                }
                                 let Ok(Some(mut permit)) = limits.reserve(&stream, Role::Responder)
                                 else {
                                     continue;
@@ -247,9 +245,6 @@ impl Peers {
                                     });
                             }
                             Ok(_) => {}
-                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                                thread::sleep(Duration::from_millis(50))
-                            }
                             Err(error) => {
                                 eprintln!("Dwell: peer listener: {error}");
                                 break;
@@ -266,6 +261,9 @@ impl Peers {
         // Discovery carries no device identity. Authenticate a newly found endpoint so apps can list it.
         let weak = Arc::downgrade(&peers);
         let limits = peers.limits.clone();
+        let discovery = peers.discovery.clone();
+        let (wake, stopped) = flume::bounded(1);
+        *peers.wake.lock().unwrap_or_else(|p| p.into_inner()) = Some(wake);
         let handle = thread::Builder::new()
             .name("dwell-peers-discover".into())
             .spawn(move || {
@@ -297,7 +295,9 @@ impl Peers {
                     }
                     drop(peers);
                     drop(inner);
-                    thread::sleep(Duration::from_millis(250));
+                    // Found peers arrive as events. The timeout retries endpoints that failed or
+                    // met a full connection limit.
+                    discovery.wait(&stopped, Duration::from_secs(5));
                 }
             })
             .map_err(network)?;
@@ -474,12 +474,35 @@ impl Peers {
 
     pub fn stop(&self) {
         self.limits.stop();
-        for handle in [&self.listener, &self.coordinator] {
-            if let Some(handle) = handle.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                // The last Arc can be dropped by the coordinator itself.
-                if handle.thread().id() != thread::current().id() {
-                    let _ = handle.join();
-                }
+        self.wake.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(handle) = self
+            .listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            // A blocked accept returns for this connection, then sees the stop flag. When the
+            // connection cannot be made, the thread is left to exit at its next connection.
+            let woke = self.port.is_some_and(|port| {
+                TcpStream::connect_timeout(
+                    &SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
+                    Duration::from_secs(1),
+                )
+                .is_ok()
+            });
+            if woke {
+                let _ = handle.join();
+            }
+        }
+        if let Some(handle) = self
+            .coordinator
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            // The last Arc can be dropped by the coordinator itself.
+            if handle.thread().id() != thread::current().id() {
+                let _ = handle.join();
             }
         }
     }
@@ -517,7 +540,6 @@ fn bind(
         })
         .map_err(network)?;
     socket.listen(8).map_err(network)?;
-    socket.set_nonblocking(true).map_err(network)?;
     Ok(socket.into())
 }
 
