@@ -274,9 +274,11 @@ impl Peers {
                     let (Some(peers), Some(inner)) = (weak.upgrade(), inner.upgrade()) else {
                         break;
                     };
-                    let found = peers.discovery.browse();
-                    // Events drained by other callers after this point must still wake the wait.
+                    // Read before browsing: an event another caller records between the
+                    // browse and this read would otherwise leave its endpoint uncontacted
+                    // until the wait times out. Events this browse drains cost one extra pass.
                     let seen = peers.discovery.changes();
+                    let found = peers.discovery.browse();
                     if let Ok(found) = found {
                         let current: HashSet<_> = found
                             .iter()
