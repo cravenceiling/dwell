@@ -1320,6 +1320,27 @@ fn relay_origins(path: &std::path::Path) -> Vec<String> {
         .unwrap()
 }
 
+/// Puts one empty batch on the relay and has each device pull it, so their
+/// later pulls continue from a cursor past 0, as on a device already in sync.
+fn settle(url: &str, devices: &[&Arc<Dwell>]) {
+    let keys = Keys::derive(&sync::encode_code(&[21; 32])).unwrap();
+    sync::Client::new(url, keys)
+        .push(&Batch {
+            device: WireDevice {
+                id: "seed".into(),
+                name: "Seed".into(),
+                platform: Platform::Linux,
+            },
+            spans: vec![],
+            filters: None,
+            sender: None,
+        })
+        .unwrap();
+    for d in devices {
+        d.sync_now().unwrap();
+    }
+}
+
 fn pushed(d: &Dwell) -> u64 {
     let report = d.sync_now().unwrap();
     assert_eq!(report.relay_error, None);
@@ -1335,6 +1356,7 @@ fn lan_peers_leave_an_origin_that_uploads_itself_to_it() {
         on_relay("B", Some(&url)),
         on_relay("C", Some(&url)),
     );
+    settle(&url, &[&a, &c]);
     b.record_interval(0, 60_000, terminal()).unwrap();
     assert_eq!(pushed(&b), 1);
     for minute in 1..4 {
@@ -1346,7 +1368,7 @@ fn lan_peers_leave_an_origin_that_uploads_itself_to_it() {
         assert_eq!(pushed(&c), 0);
         assert_eq!(pushed(&b), 1);
     }
-    assert_eq!(relay_origins(&db), vec![b.device().id; 4]);
+    assert_eq!(relay_origins(&db)[1..], vec![b.device().id; 4]);
     let joining = on_relay("D", Some(&url));
     assert_eq!(joining.sync_now().unwrap().pulled_spans, 4);
 }
@@ -1379,6 +1401,7 @@ fn an_origin_that_stops_uploading_is_forwarded_again_after_the_window() {
         on_relay("B", Some(&url)),
         on_relay("R", Some(&url)),
     );
+    settle(&url, &[&a]);
     b.record_interval(0, 60_000, terminal()).unwrap();
     assert_eq!(pushed(&b), 1);
     b.set_relay_url(None).unwrap();
@@ -1405,7 +1428,7 @@ fn an_origin_that_stops_uploading_is_forwarded_again_after_the_window() {
         .set_meta(meta::RELAY_UPLOADERS, Some(&uploaders))
         .unwrap();
     assert_eq!(pushed(&a), 1);
-    assert_eq!(relay_origins(&db), vec![b.device().id; 3]);
+    assert_eq!(relay_origins(&db)[1..], vec![b.device().id; 3]);
 
     // Back on the relay, B skips the rows A already forwarded.
     b.set_relay_url(Some(url)).unwrap();
@@ -1530,6 +1553,7 @@ fn recording_an_uploader_drops_stale_and_future_times() {
     let dir = tempfile::tempdir().unwrap();
     let (url, _) = relay(&dir);
     let (a, c) = (on_relay("A", Some(&url)), on_relay("C", Some(&url)));
+    settle(&url, &[&a]);
     let now = crate::now_ms();
     let window = crate::store::SELF_UPLOAD_WINDOW_MS;
     let record = format!(
@@ -1556,4 +1580,41 @@ fn recording_an_uploader_drops_stale_and_future_times() {
     let mut expected = vec![c.device().id, "recent".to_owned()];
     expected.sort();
     assert_eq!(record.into_keys().collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn a_join_that_fits_on_one_page_records_no_uploader() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _) = relay(&dir);
+    let lan_only = on_relay("L", Some(&url));
+    lan_only.record_interval(0, 60_000, terminal()).unwrap();
+    assert_eq!(pushed(&lan_only), 1);
+    lan_only.set_relay_url(None).unwrap();
+    // One batch short of the catch-up test above, so the join reads L's
+    // upload on its only page.
+    let client = sync::Client::new(&url, Keys::derive(&sync::encode_code(&[21; 32])).unwrap());
+    for _ in 0..sync::PULL_PAGE - 1 {
+        client
+            .push(&Batch {
+                device: WireDevice {
+                    id: "other".into(),
+                    name: "O".into(),
+                    platform: Platform::Linux,
+                },
+                spans: vec![],
+                filters: None,
+                sender: Some("other".into()),
+            })
+            .unwrap();
+    }
+    let joining = on_relay("N", Some(&url));
+    lan_only
+        .record_interval(60_000, 120_000, terminal())
+        .unwrap();
+    link(&joining, &lan_only);
+    assert_eq!(pushed(&joining), 1);
+    assert_eq!(
+        joining.inner.store().meta(meta::RELAY_UPLOADERS).unwrap(),
+        None
+    );
 }

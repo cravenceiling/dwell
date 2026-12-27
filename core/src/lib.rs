@@ -349,6 +349,9 @@ impl Dwell {
         let mut pulled = 0;
         let mut skipped = 0;
         let mut rescanned = false;
+        // A pull that reads the space from the start (a join, a reset, a relay
+        // change or a rescan) is reading old uploads, however few.
+        let mut from_start = false;
         loop {
             let (cursor, own_id) = {
                 let store = self.inner.store();
@@ -357,6 +360,7 @@ impl Dwell {
                     store.device_id.clone(),
                 )
             };
+            from_start |= cursor == 0;
             let page = client.pull(cursor)?;
             // The cursor is past the newest batch the server has. Cursors are
             // not authenticated, so a server or anything in between could have
@@ -374,9 +378,9 @@ impl Dwell {
                 let own = item.envelope.device_id == own_id;
                 let mut batch = client.keys().open(&item.envelope).ok();
                 skipped += u64::from(batch.is_none() && !own);
-                // Only the last page holds recent uploads. A self-upload from
-                // a catch-up through older pages must not hold its origin back.
-                if page.more
+                // Only the last page of an incremental pull holds recent
+                // uploads. An older self-upload must not hold its origin back.
+                if (from_start || page.more)
                     && let Some(batch) = &mut batch
                 {
                     batch.sender = None;
