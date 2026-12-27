@@ -103,10 +103,10 @@ const SPAN_COLUMNS: &str = "device_id, id, start_ms, end_ms, app_id, app_name, d
 pub type Vector = BTreeMap<String, i64>;
 
 /// How long after an origin's last own upload this device stops forwarding
-/// that origin's rows to the relay. Longer than the 15-minute Android sync, so
-/// a phone that syncs on schedule is never forwarded; an origin that stops
+/// that origin's rows to the relay. Twice the 15-minute Android sync, so a
+/// phone that syncs on schedule is rarely forwarded; an origin that stops
 /// using the relay is forwarded again within this time.
-pub const SELF_UPLOAD_WINDOW_MS: Millis = 60 * 60 * 1000;
+pub const SELF_UPLOAD_WINDOW_MS: Millis = 30 * 60 * 1000;
 
 pub type StoredSyncConfig = (Option<String>, String);
 
@@ -633,8 +633,12 @@ impl Store {
                 Some(&serde_json::to_string(&vector).expect("vector serializes")),
             )?;
             if batch.sender.as_deref() == Some(device_id.as_str()) {
+                let now = crate::now_ms();
                 let mut uploaders = relay_uploaders(&tx)?;
-                uploaders.insert(device_id.clone(), crate::now_ms());
+                // A time written while the clock ran ahead would count again
+                // once the clock catches up, so stale and future times go.
+                uploaders.retain(|_, at| (now - SELF_UPLOAD_WINDOW_MS..=now).contains(at));
+                uploaders.insert(device_id.clone(), now);
                 put_meta(
                     &tx,
                     meta::RELAY_UPLOADERS,

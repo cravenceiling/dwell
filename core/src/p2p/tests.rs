@@ -1492,3 +1492,68 @@ fn own_rows_the_relay_holds_under_other_ids_are_still_uploaded() {
         .unwrap();
     assert_eq!(pushed(&b), 2);
 }
+
+#[test]
+fn a_catch_up_through_old_self_uploads_does_not_hold_an_origin_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _) = relay(&dir);
+    let lan_only = on_relay("L", Some(&url));
+    lan_only.record_interval(0, 60_000, terminal()).unwrap();
+    assert_eq!(pushed(&lan_only), 1);
+    lan_only.set_relay_url(None).unwrap();
+    // Another device uploads a page of batches after L's last own upload.
+    let client = sync::Client::new(&url, Keys::derive(&sync::encode_code(&[21; 32])).unwrap());
+    for _ in 0..sync::PULL_PAGE {
+        client
+            .push(&Batch {
+                device: WireDevice {
+                    id: "other".into(),
+                    name: "O".into(),
+                    platform: Platform::Linux,
+                },
+                spans: vec![],
+                filters: None,
+                sender: Some("other".into()),
+            })
+            .unwrap();
+    }
+    let joining = on_relay("N", Some(&url));
+    lan_only
+        .record_interval(60_000, 120_000, terminal())
+        .unwrap();
+    link(&joining, &lan_only);
+    assert_eq!(pushed(&joining), 1);
+}
+
+#[test]
+fn recording_an_uploader_drops_stale_and_future_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _) = relay(&dir);
+    let (a, c) = (on_relay("A", Some(&url)), on_relay("C", Some(&url)));
+    let now = crate::now_ms();
+    let window = crate::store::SELF_UPLOAD_WINDOW_MS;
+    let record = format!(
+        r#"{{"ahead":{},"old":{},"recent":{}}}"#,
+        now + 86_400_000,
+        now - window - 1,
+        now - 60_000
+    );
+    a.inner
+        .store()
+        .set_meta(meta::RELAY_UPLOADERS, Some(&record))
+        .unwrap();
+    c.record_interval(0, 60_000, terminal()).unwrap();
+    assert_eq!(pushed(&c), 1);
+    a.sync_now().unwrap();
+    let record: std::collections::BTreeMap<String, i64> = serde_json::from_str(
+        &a.inner
+            .store()
+            .meta(meta::RELAY_UPLOADERS)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let mut expected = vec![c.device().id, "recent".to_owned()];
+    expected.sort();
+    assert_eq!(record.into_keys().collect::<Vec<_>>(), expected);
+}

@@ -372,8 +372,15 @@ impl Dwell {
             }
             for item in &page.batches {
                 let own = item.envelope.device_id == own_id;
-                let batch = client.keys().open(&item.envelope).ok();
+                let mut batch = client.keys().open(&item.envelope).ok();
                 skipped += u64::from(batch.is_none() && !own);
+                // Only the last page holds recent uploads. A self-upload from
+                // a catch-up through older pages must not hold its origin back.
+                if page.more
+                    && let Some(batch) = &mut batch
+                {
+                    batch.sender = None;
+                }
                 let mut store = self.inner.store();
                 let written = match &batch {
                     None => store.advance_sync_position(
