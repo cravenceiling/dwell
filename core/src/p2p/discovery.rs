@@ -7,7 +7,7 @@ use mdns_sd::{IfKind, ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo};
 use rand::Rng;
 use sha2::Sha256;
 
-use super::{local_address, wire::network};
+use super::{ifaces, local_address, wire::network};
 use crate::{DwellError, sync::Keys};
 
 pub(super) const SERVICE: &str = "_dwell-sync._tcp.local.";
@@ -58,11 +58,7 @@ impl MdnsDiscovery {
         let setup = || {
             daemon.disable_interface(IfKind::All).map_err(network)?;
             daemon.set_ip_check_interval(5).map_err(network)?;
-            Self::refresh_interfaces(
-                &daemon,
-                &interfaces,
-                &if_addrs::get_if_addrs().map_err(network)?,
-            )?;
+            Self::refresh_interfaces(&daemon, &interfaces, &ifaces::list().map_err(network)?)?;
             daemon.browse(SERVICE).map_err(network)
         };
         match setup() {
@@ -160,7 +156,7 @@ impl Discovery for MdnsDiscovery {
         Self::refresh_interfaces(
             &self.daemon,
             &self.interfaces,
-            &if_addrs::get_if_addrs().map_err(network)?,
+            &ifaces::list().map_err(network)?,
         )?;
         let own = self.own.lock().unwrap_or_else(|p| p.into_inner());
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
@@ -237,7 +233,7 @@ mod tests {
         let discovery = MdnsDiscovery::new(&crate::sync::encode_code(&[18; 32])).unwrap();
         discovery.interfaces.lock().unwrap().clear();
         discovery.browse().unwrap();
-        let actual = if_addrs::get_if_addrs().unwrap();
+        let actual = ifaces::list().unwrap();
         let selected = discovery.interfaces.lock().unwrap().clone();
         assert!(!selected.is_empty());
         for interface in &actual {
