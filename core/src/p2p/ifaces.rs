@@ -135,21 +135,33 @@ mod apple {
 
     fn ip(addr: *const libc::sockaddr) -> Option<IpAddr> {
         match family(addr)? {
-            // SAFETY: the family says which structure the address is, and `getifaddrs` aligns
-            // the addresses it returns.
             libc::AF_INET => {
-                let addr = unsafe { *addr.cast::<libc::sockaddr_in>() };
+                let addr: libc::sockaddr_in = copy(addr);
                 Some(IpAddr::V4(Ipv4Addr::from(
                     addr.sin_addr.s_addr.to_ne_bytes(),
                 )))
             }
-            // SAFETY: as above.
             libc::AF_INET6 => {
-                let addr = unsafe { *addr.cast::<libc::sockaddr_in6>() };
+                let addr: libc::sockaddr_in6 = copy(addr);
                 Some(IpAddr::V6(Ipv6Addr::from(addr.sin6_addr.s6_addr)))
             }
             _ => None,
         }
+    }
+
+    /// Netmasks come back truncated to their nonzero bytes (`sa_len` 5 for a /8), so copy
+    /// only `sa_len` bytes and leave the rest zero instead of reading past the record.
+    fn copy<T>(addr: *const libc::sockaddr) -> T {
+        // SAFETY: `T` is a plain C sockaddr type, for which all-zero bytes are valid.
+        let mut out: T = unsafe { std::mem::zeroed() };
+        // SAFETY: the caller checked that `addr` is non-null, and a sockaddr in a live
+        // `ifaddrs` list holds at least `sa_len` readable bytes. The copy is bytewise, so
+        // alignment doesn't matter.
+        unsafe {
+            let len = usize::from((*addr).sa_len).min(std::mem::size_of::<T>());
+            std::ptr::copy_nonoverlapping(addr.cast::<u8>(), (&raw mut out).cast::<u8>(), len);
+        }
+        out
     }
 }
 
@@ -192,12 +204,17 @@ mod tests {
                 std::mem::zeroed::<libc::ifaddrs>(),
             )
         };
+        v4.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8;
         v4.sin_family = libc::AF_INET as u8;
         v4.sin_addr.s_addr = u32::from_ne_bytes([192, 168, 1, 2]);
+        // Truncated the way the kernel stores a /24: `sin_len` 7 stops before the last
+        // address byte, so the 255 written there must read back as 0.
+        v4_mask.sin_len = 7;
         v4_mask.sin_family = libc::AF_INET as u8;
-        v4_mask.sin_addr.s_addr = u32::from_ne_bytes([255, 255, 255, 0]);
+        v4_mask.sin_addr.s_addr = u32::from_ne_bytes([255, 255, 255, 255]);
         link.sdl_family = libc::AF_LINK as u8;
         link.sdl_index = 7;
+        v6.sin6_len = std::mem::size_of::<libc::sockaddr_in6>() as u8;
         v6.sin6_family = libc::AF_INET6 as u8;
         v6.sin6_addr.s6_addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1).octets();
 
