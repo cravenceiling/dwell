@@ -294,7 +294,12 @@ impl Dwell {
                 if store.meta_i64(store::meta::SYNC_GENERATION)? != generation {
                     return Ok(None);
                 }
-                let vector = store.relay_vector()?;
+                let mut vector = store.relay_vector()?;
+                // An origin that uploads its own rows will upload the ones this
+                // device learned over the LAN too.
+                for origin in store.relay_uploaders()? {
+                    vector.insert(origin, i64::MAX);
+                }
                 let mut batch = store.next_batch(&client.keys().space_id, &vector)?;
                 if batch.is_none() {
                     let filters = store.site_filters()?;
@@ -310,9 +315,11 @@ impl Dwell {
                         },
                         spans: vec![],
                         filters: Some(filters),
+                        sender: None,
                     });
                 }
-                let batch = batch.expect("batch or filters");
+                let mut batch = batch.expect("batch or filters");
+                batch.sender = Some(store.device_id.clone());
                 let max_rev = batch.spans.last().map_or(0, |span| span.rev);
                 let filters_at = batch
                     .filters
@@ -364,13 +371,9 @@ impl Dwell {
                 continue;
             }
             for item in &page.batches {
-                let batch = if item.envelope.device_id == own_id {
-                    None
-                } else {
-                    let batch = client.keys().open(&item.envelope).ok();
-                    skipped += u64::from(batch.is_none());
-                    batch
-                };
+                let own = item.envelope.device_id == own_id;
+                let batch = client.keys().open(&item.envelope).ok();
+                skipped += u64::from(batch.is_none() && !own);
                 let mut store = self.inner.store();
                 let written = match &batch {
                     None => store.advance_sync_position(
@@ -387,6 +390,10 @@ impl Dwell {
                 drop(store);
                 if !written {
                     return Ok((pulled, skipped));
+                }
+                // A batch of this device's own rows only moved its upload position.
+                if own {
+                    continue;
                 }
                 if batch.as_ref().is_some_and(|b| b.filters.is_some()) {
                     self.inner.finish_scrub();

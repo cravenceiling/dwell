@@ -90,6 +90,9 @@ pub mod meta {
     pub const RELAY_PUSHED: &str = "relay_pushed";
     pub const PUSHED_REV: &str = "pushed_rev";
     pub const PULL_CURSOR: &str = "pull_cursor";
+    /// When each origin was last pulled from the relay in a batch it uploaded
+    /// itself, by this device's clock.
+    pub const RELAY_UPLOADERS: &str = "relay_uploaders";
     /// Bumped whenever the sync config changes. A sync started under another
     /// generation must not move this one's positions.
     pub const SYNC_GENERATION: &str = "sync_generation";
@@ -98,6 +101,13 @@ pub mod meta {
 const SPAN_COLUMNS: &str = "device_id, id, start_ms, end_ms, app_id, app_name, domain, rev";
 
 pub type Vector = BTreeMap<String, i64>;
+
+/// How long after an origin's last own upload this device stops forwarding
+/// that origin's rows to the relay. Longer than the 15-minute Android sync, so
+/// a phone that syncs on schedule is never forwarded; an origin that stops
+/// using the relay is forwarded again within this time.
+pub const SELF_UPLOAD_WINDOW_MS: Millis = 60 * 60 * 1000;
+
 pub type StoredSyncConfig = (Option<String>, String);
 
 pub struct Store {
@@ -416,6 +426,7 @@ impl Store {
             (meta::SYNC_CODE, config.map(|c| c.1)),
             (meta::PUSHED_REV, None),
             (meta::RELAY_PUSHED, None),
+            (meta::RELAY_UPLOADERS, None),
             (meta::FILTERS_PUSHED, None),
             (meta::PULL_CURSOR, None),
         ] {
@@ -464,6 +475,7 @@ impl Store {
             (meta::SYNC_SERVER, server_url),
             (meta::PUSHED_REV, None),
             (meta::RELAY_PUSHED, None),
+            (meta::RELAY_UPLOADERS, None),
             (meta::FILTERS_PUSHED, None),
             (meta::PULL_CURSOR, None),
         ] {
@@ -527,6 +539,34 @@ impl Store {
         if device_id == &self.device_id {
             if let Some((key, value)) = position {
                 advance(&tx, key, value)?;
+                // A peer uploaded rows of this device, or an upload of its own
+                // lost its reply. The upload position moves past the own rows
+                // the relay now holds at their current rev, and stops at the
+                // first one it lacks, so a restored device never skips rows.
+                let relayed: HashSet<(&str, i64)> =
+                    batch.spans.iter().map(|s| (s.id.as_str(), s.rev)).collect();
+                let mut vector = relay_vector(&tx, &self.device_id)?;
+                let pushed = vector.entry(device_id.clone()).or_default();
+                let mut stmt = tx.prepare(
+                    "SELECT id, rev FROM spans WHERE device_id = ?1 AND rev > ?2 ORDER BY rev",
+                )?;
+                let mut rows = stmt.query(params![device_id, *pushed])?;
+                let mut held = *pushed;
+                while let Some(row) = rows.next()? {
+                    let (id, rev): (String, i64) = (row.get(0)?, row.get(1)?);
+                    if !relayed.contains(&(id.as_str(), rev)) {
+                        break;
+                    }
+                    held = rev;
+                }
+                if held > *pushed {
+                    *pushed = held;
+                    put_meta(
+                        &tx,
+                        meta::RELAY_PUSHED,
+                        Some(&serde_json::to_string(&vector).expect("vector serializes")),
+                    )?;
+                }
             }
             tx.commit()?;
             return Ok(true);
@@ -592,9 +632,31 @@ impl Store {
                 meta::RELAY_PUSHED,
                 Some(&serde_json::to_string(&vector).expect("vector serializes")),
             )?;
+            if batch.sender.as_deref() == Some(device_id.as_str()) {
+                let mut uploaders = relay_uploaders(&tx)?;
+                uploaders.insert(device_id.clone(), crate::now_ms());
+                put_meta(
+                    &tx,
+                    meta::RELAY_UPLOADERS,
+                    Some(&serde_json::to_string(&uploaders).expect("map serializes")),
+                )?;
+            }
         }
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Origins seen uploading their own rows to the relay within
+    /// `SELF_UPLOAD_WINDOW_MS`. This device leaves their rows to them. A time
+    /// ahead of the clock counts as stale, so a clock set back cannot hold
+    /// rows back for long.
+    pub fn relay_uploaders(&self) -> Result<Vec<String>> {
+        let now = crate::now_ms();
+        Ok(relay_uploaders(&self.conn)?
+            .into_iter()
+            .filter(|(_, at)| (now - SELF_UPLOAD_WINDOW_MS..=now).contains(at))
+            .map(|(origin, _)| origin)
+            .collect())
     }
 
     pub fn vector(&self, account: &str) -> Result<Vector> {
@@ -635,6 +697,7 @@ impl Store {
                 device,
                 spans,
                 filters,
+                sender: None,
             }));
         }
         Ok(None)
@@ -1146,6 +1209,19 @@ fn relay_vector(conn: &Connection, own: &str) -> Result<Vector> {
     )]))
 }
 
+fn relay_uploaders(conn: &Connection) -> Result<BTreeMap<String, Millis>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [meta::RELAY_UPLOADERS],
+            |r| r.get(0),
+        )
+        .optional()?;
+    value.map_or(Ok(BTreeMap::new()), |value| {
+        serde_json::from_str(&value).map_err(|e| DwellError::Storage(e.to_string()))
+    })
+}
+
 fn same_generation(conn: &Connection, generation: i64) -> Result<bool> {
     let current: Option<String> = conn
         .query_row(
@@ -1429,6 +1505,7 @@ mod tests {
                 .filter(|s| s.device_id == "remote")
                 .collect(),
             filters: None,
+            sender: None,
         };
         store
             .merge_remote(generation, &batch, Some((meta::PULL_CURSOR, 27)))

@@ -174,6 +174,7 @@ fn filters_scrub_before_export_and_null_wins_equal_revision() {
         },
         spans,
         filters: None,
+        sender: None,
     };
     let mut store = c.inner.store();
     store.merge_remote(generation(&a), &batch, None).unwrap();
@@ -284,6 +285,7 @@ fn an_own_origin_batch_cannot_change_own_data() {
         },
         spans,
         filters: None,
+        sender: None,
     };
     let b_generation = generation(&b);
     b.inner
@@ -1211,6 +1213,7 @@ fn relay_pull_storage_failure_stays_typed() {
         },
         spans: vec![],
         filters: None,
+        sender: None,
     };
     let mut envelope = serde_json::to_value(keys.seal("remote", &batch)).unwrap();
     envelope["cursor"] = 1.into();
@@ -1261,4 +1264,231 @@ fn changing_only_the_relay_keeps_the_running_lan_coordinator() {
         assert_eq!(generation(&a), 1);
     }
     assert_eq!(a.sync_config().unwrap().unwrap().server_url, None);
+}
+
+/// Starts a relay in-process and returns its URL and the path of its database.
+fn relay(dir: &tempfile::TempDir) -> (String, std::path::PathBuf) {
+    let path = dir.path().join("relay.db");
+    let conn = dwell_server::open_db(&path.to_string_lossy()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    thread::spawn(move || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                dwell_server::serve(tokio::net::TcpListener::from_std(listener).unwrap(), conn)
+                    .await
+                    .unwrap();
+            });
+    });
+    (url, path)
+}
+
+/// A device on code 21 with `url` as its relay and no LAN discovery, so
+/// `sync_now` only talks to the relay.
+fn on_relay(name: &str, url: Option<&str>) -> Arc<Dwell> {
+    let d = device(name, 21);
+    d.set_sync_config(Some(SyncConfig {
+        server_url: url.map(str::to_owned),
+        sync_code: sync::encode_code(&[21; 32]),
+    }))
+    .unwrap();
+    let peers = Peers::with_discovery(
+        Arc::downgrade(&d.inner),
+        fake(vec![]),
+        generation(&d),
+        false,
+        false,
+    )
+    .unwrap();
+    d.peers.lock().unwrap().running = Some(peers);
+    d
+}
+
+/// Origins of the batches on the relay, in upload order.
+fn relay_origins(path: &std::path::Path) -> Vec<String> {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT device_id FROM batches ORDER BY cursor")
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn pushed(d: &Dwell) -> u64 {
+    let report = d.sync_now().unwrap();
+    assert_eq!(report.relay_error, None);
+    report.pushed_spans
+}
+
+#[test]
+fn lan_peers_leave_an_origin_that_uploads_itself_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, db) = relay(&dir);
+    let (a, b, c) = (
+        on_relay("A", Some(&url)),
+        on_relay("B", Some(&url)),
+        on_relay("C", Some(&url)),
+    );
+    b.record_interval(0, 60_000, terminal()).unwrap();
+    assert_eq!(pushed(&b), 1);
+    for minute in 1..4 {
+        b.record_interval(minute * 60_000, (minute + 1) * 60_000, terminal())
+            .unwrap();
+        link(&a, &b);
+        link(&c, &b);
+        assert_eq!(pushed(&a), 0);
+        assert_eq!(pushed(&c), 0);
+        assert_eq!(pushed(&b), 1);
+    }
+    assert_eq!(relay_origins(&db), vec![b.device().id; 4]);
+    let joining = on_relay("D", Some(&url));
+    assert_eq!(joining.sync_now().unwrap().pulled_spans, 4);
+}
+
+#[test]
+fn a_lan_only_origin_reaches_a_relay_only_device_through_a_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _) = relay(&dir);
+    let (a, lan_only, relay_only) = (
+        on_relay("A", Some(&url)),
+        on_relay("L", None),
+        on_relay("R", Some(&url)),
+    );
+    for minute in 0..3 {
+        lan_only
+            .record_interval(minute * 60_000, (minute + 1) * 60_000, terminal())
+            .unwrap();
+        link(&a, &lan_only);
+        assert_eq!(pushed(&a), 1);
+        assert_eq!(relay_only.sync_now().unwrap().pulled_spans, 1);
+    }
+}
+
+#[test]
+fn an_origin_that_stops_uploading_is_forwarded_again_after_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, db) = relay(&dir);
+    let (a, b, relay_only) = (
+        on_relay("A", Some(&url)),
+        on_relay("B", Some(&url)),
+        on_relay("R", Some(&url)),
+    );
+    b.record_interval(0, 60_000, terminal()).unwrap();
+    assert_eq!(pushed(&b), 1);
+    b.set_relay_url(None).unwrap();
+    b.record_interval(60_000, 120_000, terminal()).unwrap();
+    link(&a, &b);
+    assert_eq!(pushed(&a), 0);
+
+    let stale = crate::now_ms() - crate::store::SELF_UPLOAD_WINDOW_MS - 1;
+    let uploaders = format!(r#"{{"{}":{stale}}}"#, b.device().id);
+    a.inner
+        .store()
+        .set_meta(meta::RELAY_UPLOADERS, Some(&uploaders))
+        .unwrap();
+    assert_eq!(pushed(&a), 1);
+    assert_eq!(relay_only.sync_now().unwrap().pulled_spans, 2);
+
+    // A clock set back leaves a time in the future, which counts as stale too.
+    b.record_interval(120_000, 180_000, terminal()).unwrap();
+    link(&a, &b);
+    let ahead = crate::now_ms() + 60_000;
+    let uploaders = format!(r#"{{"{}":{ahead}}}"#, b.device().id);
+    a.inner
+        .store()
+        .set_meta(meta::RELAY_UPLOADERS, Some(&uploaders))
+        .unwrap();
+    assert_eq!(pushed(&a), 1);
+    assert_eq!(relay_origins(&db), vec![b.device().id; 3]);
+
+    // Back on the relay, B skips the rows A already forwarded.
+    b.set_relay_url(Some(url)).unwrap();
+    assert_eq!(pushed(&b), 0);
+    b.record_interval(180_000, 240_000, terminal()).unwrap();
+    assert_eq!(pushed(&b), 1);
+    assert_eq!(relay_only.sync_now().unwrap().pulled_spans, 2);
+}
+
+/// Seals `d`'s next relay batch as a build without `sender` would and
+/// uploads it.
+fn push_as_old_client(d: &Dwell, url: &str) {
+    let keys = Keys::derive(&sync::encode_code(&[21; 32])).unwrap();
+    let store = d.inner.store();
+    let batch = store
+        .next_batch(&keys.space_id, &store.relay_vector().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(batch.sender.is_none());
+    sync::Client::new(url, keys).push(&batch).unwrap();
+}
+
+#[test]
+fn an_origin_on_an_old_build_is_still_forwarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, db) = relay(&dir);
+    let (a, old) = (on_relay("A", Some(&url)), on_relay("O", Some(&url)));
+    old.record_interval(0, 60_000, terminal()).unwrap();
+    push_as_old_client(&old, &url);
+    old.record_interval(60_000, 120_000, terminal()).unwrap();
+    link(&a, &old);
+    assert_eq!(pushed(&a), 1);
+    assert_eq!(relay_origins(&db), vec![old.device().id; 2]);
+}
+
+#[test]
+fn rows_an_old_peer_forwarded_are_not_uploaded_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, db) = relay(&dir);
+    let (old_peer, b) = (on_relay("P", Some(&url)), on_relay("B", Some(&url)));
+    b.record_interval(0, 60_000, terminal()).unwrap();
+    b.record_interval(60_000, 120_000, terminal()).unwrap();
+    link(&old_peer, &b);
+    push_as_old_client(&old_peer, &url);
+    // A row B changed since then still goes up, at its new rev.
+    b.record_interval(60_000, 150_000, terminal()).unwrap();
+    assert_eq!(pushed(&b), 1);
+    assert_eq!(relay_origins(&db), vec![b.device().id; 2]);
+    let joining = on_relay("D", Some(&url));
+    joining.sync_now().unwrap();
+    let mut spans = joining.recent_spans(10).unwrap();
+    spans.sort_by_key(|s| s.start_ms);
+    assert_eq!(
+        spans.iter().map(|s| (s.end_ms, s.rev)).collect::<Vec<_>>(),
+        vec![(60_000, 1), (150_000, 3)]
+    );
+}
+
+#[test]
+fn own_rows_the_relay_holds_under_other_ids_are_still_uploaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _) = relay(&dir);
+    let b = on_relay("B", Some(&url));
+    b.record_interval(0, 60_000, terminal()).unwrap();
+    b.record_interval(60_000, 120_000, terminal()).unwrap();
+    // The relay holds revs 1 and 2 of B under other span ids, as it would
+    // after B was restored from an older backup.
+    let mut spans = b.recent_spans(10).unwrap();
+    for span in &mut spans {
+        span.id = format!("old-{}", span.id);
+    }
+    let keys = Keys::derive(&sync::encode_code(&[21; 32])).unwrap();
+    sync::Client::new(&url, keys)
+        .push(&Batch {
+            device: WireDevice {
+                id: b.device().id,
+                name: "B".into(),
+                platform: Platform::Linux,
+            },
+            spans,
+            filters: None,
+            sender: Some("someone".into()),
+        })
+        .unwrap();
+    assert_eq!(pushed(&b), 2);
 }

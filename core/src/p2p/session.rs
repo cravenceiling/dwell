@@ -78,6 +78,7 @@ impl Session<'_> {
             device: hello.device.clone(),
             spans: vec![],
             filters: Some(hello.filters.clone()),
+            sender: None,
         };
         if !self
             .inner

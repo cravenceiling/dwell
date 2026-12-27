@@ -31,10 +31,12 @@ type Hold = Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>;
 /// while `fail_push` is set, holds the next push or pull response until the
 /// test releases it, and with `poison_next_pull` adds a bogus batch at cursor
 /// `i64::MAX` to the next pull response, as a hostile server or anything
-/// between it and the device could.
+/// between it and the device could. With `lose_next_push_reply` the server
+/// stores the next push but the device gets a 502.
 #[derive(Default)]
 struct Proxy {
     fail_push: AtomicBool,
+    lose_next_push_reply: AtomicBool,
     fail_pull: AtomicBool,
     hold_next_push: Hold,
     hold_next_pull: Hold,
@@ -88,6 +90,10 @@ fn forward(agent: &ureq::Agent, shared: &Proxy, upstream: &str, mut request: tin
         agent.get(&target).header("Authorization", &auth).call()
     };
     let mut response = response.unwrap();
+    if is_push && shared.lose_next_push_reply.swap(false, Ordering::SeqCst) {
+        let _ = request.respond(tiny_http::Response::empty(502));
+        return;
+    }
     let status = response.status().as_u16();
     let mut body = response
         .body_mut()
@@ -270,14 +276,16 @@ fn two_devices_converge_on_one_summary() {
     );
     assert_eq!(mac.summary(day()).unwrap().total_ms, 100_000);
 
-    // A sync from scratch (fresh cursor) re-pulls everything and converges to the same totals.
+    // A sync from scratch (fresh cursor) re-pulls everything and converges to
+    // the same totals. The relay already holds the Mac's own span, so it is
+    // not uploaded again.
     mac.set_sync_config(None).unwrap();
     mac.set_sync_config(Some(SyncConfig {
         server_url: Some(server.clone()),
         sync_code: code.clone(),
     }))
     .unwrap();
-    assert_eq!(counts(mac.sync_now().unwrap()), (1, 2));
+    assert_eq!(counts(mac.sync_now().unwrap()), (0, 2));
     assert_eq!(mac.summary(day()).unwrap().total_ms, 100_000);
 }
 
@@ -729,6 +737,23 @@ fn a_successful_pull_and_failed_push_reports_the_push_error() {
     proxy.fail_push.store(false, Ordering::SeqCst);
     assert_eq!(counts(a.sync_now().unwrap()), (1, 0));
     assert_eq!(counts(b.sync_now().unwrap()), (0, 1));
+}
+
+#[test]
+fn a_push_whose_reply_was_lost_is_not_uploaded_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, proxy) = start_proxy(start_server(&dir));
+    let a = open(&dir, "a.db", "A", Platform::Macos);
+    let b = open(&dir, "b.db", "B", Platform::Linux);
+    join(&server, &a.new_sync_code(), &[&a, &b]);
+    a.record_interval(0, 10_000, chrome("google-chrome", None))
+        .unwrap();
+    proxy.lose_next_push_reply.store(true, Ordering::SeqCst);
+    assert!(a.sync_now().unwrap().relay_error.is_some());
+    a.record_interval(10_000, 20_000, chrome("google-chrome", None))
+        .unwrap();
+    assert_eq!(counts(a.sync_now().unwrap()), (1, 0));
+    assert_eq!(counts(b.sync_now().unwrap()), (0, 2));
 }
 
 #[test]

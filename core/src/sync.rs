@@ -238,6 +238,10 @@ pub struct Batch {
     pub spans: Vec<Span>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<WireFilters>,
+    /// The device that uploaded this batch to the relay. Older builds leave
+    /// it out, and LAN sessions never set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -470,6 +474,7 @@ mod tests {
             },
             spans: vec![],
             filters: None,
+            sender: None,
         };
         let sealed = a.seal("d1", &batch);
         assert_eq!(a.open(&sealed).unwrap().device.id, "d1");
@@ -509,6 +514,7 @@ mod tests {
             },
             spans: vec![],
             filters: None,
+            sender: None,
         }
     }
 
