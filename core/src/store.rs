@@ -586,11 +586,8 @@ impl Store {
             return Ok(());
         }
         let value = tx
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [meta::SITE_FILTERS],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+            .query_row([meta::SITE_FILTERS], |r| r.get(0))
             .optional()?;
         let mut current = Filters::parse(value);
         let adopted = filters
@@ -603,18 +600,18 @@ impl Store {
                 put_meta(tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1"))?;
             }
         }
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO devices (id, name, platform, account) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, platform = excluded.platform, account = excluded.account",
-            params![
-                device_id,
-                batch.device.name,
-                platform_str(batch.device.platform),
-                crate::sync::Keys::derive(&tx.query_row("SELECT value FROM meta WHERE key = ?1", [meta::SYNC_CODE], |r| r.get::<_, String>(0))?)?.space_id
-            ],
-        )?;
+        )?
+        .execute(params![
+            device_id,
+            batch.device.name,
+            platform_str(batch.device.platform),
+            crate::sync::Keys::derive(&tx.prepare_cached("SELECT value FROM meta WHERE key = ?1")?.query_row([meta::SYNC_CODE], |r| r.get::<_, String>(0))?)?.space_id
+        ])?;
         {
-            let mut stmt = tx.prepare(&format!(
+            let mut stmt = tx.prepare_cached(&format!(
                 "INSERT INTO spans ({SPAN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (device_id, id) DO UPDATE SET
                     start_ms = excluded.start_ms, end_ms = excluded.end_ms, app_id = excluded.app_id,
@@ -1166,32 +1163,29 @@ fn scrub(tx: &rusqlite::Transaction, device_id: &str, domains: &[String]) -> Res
 
 fn put_meta(conn: &Connection, key: &str, value: Option<&str>) -> Result<()> {
     match value {
-        Some(v) => conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            params![key, v],
-        )?,
-        None => conn.execute("DELETE FROM meta WHERE key = ?1", [key])?,
+        Some(v) => conn
+            .prepare_cached(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )?
+            .execute(params![key, v])?,
+        None => conn
+            .prepare_cached("DELETE FROM meta WHERE key = ?1")?
+            .execute([key])?,
     };
     Ok(())
 }
 
 fn relay_vector(conn: &Connection, own: &str) -> Result<Vector> {
     let value: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            [meta::RELAY_PUSHED],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([meta::RELAY_PUSHED], |r| r.get(0))
         .optional()?;
     if let Some(value) = value {
         return serde_json::from_str(&value).map_err(|e| DwellError::Storage(e.to_string()));
     }
     let rev: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            [meta::PUSHED_REV],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([meta::PUSHED_REV], |r| r.get(0))
         .optional()?;
     Ok(BTreeMap::from([(
         own.to_owned(),
@@ -1201,11 +1195,8 @@ fn relay_vector(conn: &Connection, own: &str) -> Result<Vector> {
 
 fn same_generation(conn: &Connection, generation: i64) -> Result<bool> {
     let current: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            [meta::SYNC_GENERATION],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([meta::SYNC_GENERATION], |r| r.get(0))
         .optional()?;
     Ok(current.and_then(|v| v.parse().ok()).unwrap_or(0) == generation)
 }
@@ -1213,12 +1204,12 @@ fn same_generation(conn: &Connection, generation: i64) -> Result<bool> {
 /// Sync positions only move forward, so two syncs racing on one database
 /// cannot move one back.
 fn advance(conn: &Connection, key: &str, value: i64) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE
          SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
-        params![key, value.to_string()],
-    )?;
+    )?
+    .execute(params![key, value.to_string()])?;
     Ok(())
 }
 
