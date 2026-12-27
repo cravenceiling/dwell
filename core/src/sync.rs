@@ -10,6 +10,9 @@ use hkdf::Hkdf;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use ureq::unversioned::transport::{
+    Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+};
 
 use crate::store::Span;
 use crate::{DwellError, Platform};
@@ -323,16 +326,102 @@ pub struct Client {
     keys: Keys,
 }
 
+/// How long the relay may send or accept nothing before a request fails.
+const STALL: Duration = Duration::from_secs(30);
+
+/// Caps every socket wait at its stall time. ureq's own timeouts are deadlines
+/// for a whole phase, so one that ends a silent server also ends a 4 MiB page
+/// on a slow link that is still moving. ureq sets the socket timeout before
+/// each read and write, so passing it a shorter one makes it an idle timeout.
+#[derive(Debug)]
+struct StallConnector(Duration);
+
+impl Connector<Box<dyn Transport>> for StallConnector {
+    type Out = StallTransport;
+
+    fn connect(
+        &self,
+        _: &ConnectionDetails,
+        chained: Option<Box<dyn Transport>>,
+    ) -> std::result::Result<Option<StallTransport>, ureq::Error> {
+        Ok(chained.map(|t| StallTransport(t, self.0)))
+    }
+}
+
+#[derive(Debug)]
+struct StallTransport(Box<dyn Transport>, Duration);
+
+impl StallTransport {
+    fn capped<T>(
+        stall: Duration,
+        timeout: NextTimeout,
+        io: impl FnOnce(NextTimeout) -> std::result::Result<T, ureq::Error>,
+    ) -> std::result::Result<T, ureq::Error> {
+        if *timeout.after <= stall {
+            return io(timeout);
+        }
+        let capped = NextTimeout {
+            after: stall.into(),
+            reason: timeout.reason,
+        };
+        // The inner timeout names ureq's phase, which did not run out.
+        io(capped).map_err(|e| match e {
+            ureq::Error::Timeout(_) => ureq::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("the server sent or took nothing for {} s", stall.as_secs()),
+            )),
+            e => e,
+        })
+    }
+}
+
+impl Transport for StallTransport {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.0.buffers()
+    }
+
+    fn transmit_output(
+        &mut self,
+        amount: usize,
+        timeout: NextTimeout,
+    ) -> std::result::Result<(), ureq::Error> {
+        Self::capped(self.1, timeout, |t| self.0.transmit_output(amount, t))
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> std::result::Result<bool, ureq::Error> {
+        Self::capped(self.1, timeout, |t| self.0.await_input(t))
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.0.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.0.is_tls()
+    }
+}
+
 impl Client {
     pub fn new(server_url: &str, keys: Keys) -> Client {
+        Client::with_stall(server_url, keys, STALL)
+    }
+
+    fn with_stall(server_url: &str, keys: Keys, stall: Duration) -> Client {
         // The API never redirects. Following one would let a server move
         // the client to plain http, or to an address the https rule refuses.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        // The overall cap is loose so a slow link that keeps moving finishes.
+        let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(60)))
-            .build()
-            .into();
+            .timeout_global(Some(Duration::from_secs(30 * 60)))
+            .timeout_resolve(Some(stall))
+            .timeout_connect(Some(stall))
+            .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            DefaultConnector::new().chain(StallConnector(stall)),
+            ureq::unversioned::resolver::DefaultResolver::default(),
+        );
         Client {
             agent,
             base: server_url.trim_end_matches('/').to_owned(),
@@ -990,5 +1079,75 @@ mod tests {
         ));
         assert!(server_hits.load(std::sync::atomic::Ordering::SeqCst) >= 3);
         assert_eq!(target_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Takes one request and hands the connection to `respond`.
+    fn one_request(respond: impl FnOnce(std::net::TcpStream) + Send + 'static) -> String {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // A pull is a GET, so the request ends with its headers.
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !request.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                assert_ne!(n, 0, "the client closed before sending its request");
+                request.extend_from_slice(&buf[..n]);
+            }
+            respond(stream);
+        });
+        url
+    }
+
+    #[test]
+    fn a_server_that_goes_silent_fails_after_the_stall_timeout() {
+        let server = one_request(|mut stream| {
+            use std::io::{Read, Write};
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{{").unwrap();
+            // Hold the connection open, sending nothing, until the client leaves.
+            let _ = stream.read(&mut [0u8; 1]);
+        });
+        let keys = Keys::derive(&encode_code(&[12u8; 32])).unwrap();
+        let client = Client::with_stall(&server, keys, Duration::from_secs(2));
+        let started = std::time::Instant::now();
+        let result = client.pull(0);
+        let elapsed = started.elapsed();
+        match result {
+            Err(DwellError::Network(message)) => {
+                assert_eq!(message, "io: the server sent or took nothing for 2 s")
+            }
+            other => panic!("expected a stall, got {:?}", other.err()),
+        }
+        assert!(
+            elapsed >= Duration::from_millis(1900) && elapsed < Duration::from_secs(6),
+            "{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_slow_body_that_keeps_moving_finishes() {
+        let body = r#"{"batches": [],     "more": false,    "head": 7}"#;
+        let server = one_request(move |mut stream| {
+            use std::io::Write;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 48\r\n\r\n")
+                .unwrap();
+            // Ten pieces half a second apart: 4.5 s in all, past twice the
+            // 2 s stall.
+            for (i, piece) in body.as_bytes().chunks(5).enumerate() {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                stream.write_all(piece).unwrap();
+            }
+        });
+        let keys = Keys::derive(&encode_code(&[13u8; 32])).unwrap();
+        let client = Client::with_stall(&server, keys, Duration::from_secs(2));
+        let started = std::time::Instant::now();
+        let page = client.pull(0).unwrap();
+        assert_eq!((page.batches.len(), page.more, page.head), (0, false, 7));
+        assert!(started.elapsed() >= Duration::from_millis(4500));
     }
 }
