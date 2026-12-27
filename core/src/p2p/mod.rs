@@ -3,7 +3,9 @@ mod session;
 mod wire;
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{
+    IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket,
+};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
@@ -272,7 +274,10 @@ impl Peers {
                     let (Some(peers), Some(inner)) = (weak.upgrade(), inner.upgrade()) else {
                         break;
                     };
-                    if let Ok(found) = peers.discovery.browse() {
+                    let found = peers.discovery.browse();
+                    // Events drained by other callers after this point must still wake the wait.
+                    let seen = peers.discovery.changes();
+                    if let Ok(found) = found {
                         let current: HashSet<_> = found
                             .iter()
                             .filter(|f| f.tag_ok)
@@ -297,7 +302,7 @@ impl Peers {
                     drop(inner);
                     // Found peers arrive as events. The timeout retries endpoints that failed or
                     // met a full connection limit.
-                    discovery.wait(&stopped, Duration::from_secs(5));
+                    discovery.wait(&stopped, seen, Duration::from_secs(5));
                 }
             })
             .map_err(network)?;
@@ -481,17 +486,27 @@ impl Peers {
             .unwrap_or_else(|p| p.into_inner())
             .take()
         {
-            // A blocked accept returns for this connection, then sees the stop flag. When the
-            // connection cannot be made, the thread is left to exit at its next connection.
-            let woke = self.port.is_some_and(|port| {
-                TcpStream::connect_timeout(
-                    &SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
-                    Duration::from_secs(1),
-                )
-                .is_ok()
-            });
-            if woke {
-                let _ = handle.join();
+            // A blocked accept returns for a loopback connection, then sees the stop flag. On
+            // macOS another app's socket on 127.0.0.1 or ::1 with this port can take the
+            // connection instead, so only a finished thread is joined. Otherwise the thread is
+            // left to exit at its next connection.
+            for ip in [
+                IpAddr::from(Ipv6Addr::LOCALHOST),
+                Ipv4Addr::LOCALHOST.into(),
+            ] {
+                let Some(port) = self.port else { break };
+                let half = Duration::from_millis(500);
+                if TcpStream::connect_timeout(&SocketAddr::new(ip, port), half).is_err() {
+                    continue;
+                }
+                let deadline = Instant::now() + half;
+                while !handle.is_finished() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                if handle.is_finished() {
+                    let _ = handle.join();
+                    break;
+                }
             }
         }
         if let Some(handle) = self

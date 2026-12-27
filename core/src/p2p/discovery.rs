@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -24,8 +25,11 @@ pub(super) struct Found {
 pub(super) trait Discovery: Send + Sync {
     fn advertise(&self, port: u16) -> Result<(), DwellError>;
     fn browse(&self) -> Result<Vec<Found>, DwellError>;
-    /// Blocks until discovery has news, `stop` disconnects, or `timeout` passes.
-    fn wait(&self, stop: &flume::Receiver<()>, timeout: Duration);
+    /// Counts recorded discovery changes, whichever caller drained them.
+    fn changes(&self) -> u64;
+    /// Blocks until discovery has news since `seen` changes, `stop` disconnects, or `timeout`
+    /// passes.
+    fn wait(&self, stop: &flume::Receiver<()>, seen: u64, timeout: Duration);
 }
 
 pub(super) fn tag(key: &[u8; 32], nonce: &[u8; 16]) -> String {
@@ -54,6 +58,7 @@ pub(super) struct MdnsDiscovery {
     found: Mutex<BTreeMap<String, Found>>,
     interfaces: Mutex<BTreeMap<String, bool>>,
     refreshed: Mutex<Option<Instant>>,
+    changes: AtomicU64,
 }
 
 impl MdnsDiscovery {
@@ -80,6 +85,7 @@ impl MdnsDiscovery {
                 found: Mutex::new(BTreeMap::new()),
                 interfaces,
                 refreshed: Mutex::new(Some(Instant::now())),
+                changes: AtomicU64::new(0),
             }),
             Err(error) => {
                 let _ = daemon.shutdown();
@@ -183,7 +189,14 @@ impl Discovery for MdnsDiscovery {
         Ok(found.values().cloned().collect())
     }
 
-    fn wait(&self, stop: &flume::Receiver<()>, timeout: Duration) {
+    fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+
+    fn wait(&self, stop: &flume::Receiver<()>, seen: u64, timeout: Duration) {
+        if self.changes() != seen {
+            return;
+        }
         // A dead daemon's channel is always ready, so it must not be selected on.
         if self.events.is_disconnected() {
             let _ = stop.recv_timeout(timeout);
@@ -234,9 +247,11 @@ impl MdnsDiscovery {
                     .collect();
                 addrs.sort_by_key(|addr| (!addr.is_ipv4(), *addr));
                 found.insert(info.get_fullname().to_owned(), Found { tag_ok, addrs });
+                self.changes.fetch_add(1, Ordering::AcqRel);
             }
             ServiceEvent::ServiceRemoved(_, name) => {
                 found.remove(&name);
+                self.changes.fetch_add(1, Ordering::AcqRel);
             }
             _ => {}
         }
