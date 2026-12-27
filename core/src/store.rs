@@ -97,6 +97,14 @@ pub mod meta {
 
 const SPAN_COLUMNS: &str = "device_id, id, start_ms, end_ms, app_id, app_name, domain, rev";
 
+/// Bounds one pulled-page transaction to about half a full batch
+/// (`PUSH_BATCH_SPANS`), so heartbeats wait no longer on the store than they
+/// already do for one big batch. A batch costs its spans plus
+/// `PULL_BATCH_COST` for its fixed statements. A whole page per transaction
+/// saves only a few percent more CPU.
+const PULL_TRANSACTION_COST: usize = 1000;
+const PULL_BATCH_COST: usize = 10;
+
 pub type Vector = BTreeMap<String, i64>;
 pub type StoredSyncConfig = (Option<String>, String);
 
@@ -473,25 +481,6 @@ impl Store {
         Ok(())
     }
 
-    /// Moves `key` (`PUSHED_REV` or `PULL_CURSOR`) forward to `value`, unless
-    /// the sync config changed since `generation`. Returns whether it wrote.
-    pub fn advance_sync_position(
-        &mut self,
-        generation: i64,
-        key: &str,
-        value: i64,
-    ) -> Result<bool> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !same_generation(&tx, generation)? {
-            return Ok(false);
-        }
-        advance(&tx, key, value)?;
-        tx.commit()?;
-        Ok(true)
-    }
-
     /// Sets the pull cursor back to `0`, so the next pull reads the whole
     /// space again, unless the sync config changed since `generation`.
     /// Returns whether it wrote.
@@ -516,20 +505,85 @@ impl Store {
         batch: &crate::sync::Batch,
         position: Option<(&str, i64)>,
     ) -> Result<bool> {
-        let device_id = &batch.device.id;
-        let filters = batch.filters.as_ref();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !same_generation(&tx, generation)? {
             return Ok(false);
         }
-        if device_id == &self.device_id {
-            if let Some((key, value)) = position {
-                advance(&tx, key, value)?;
+        Self::merge(&tx, &self.device_id, batch, position)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Merges a pulled page's `(batch, cursor)` pairs in order. Each moves the
+    /// pull cursor past itself in the same transaction as its spans, so the
+    /// cursor never covers a batch that is not stored. A `None` batch (own, or
+    /// one that did not open) only moves the cursor. One transaction takes the
+    /// longest prefix that fits `PULL_TRANSACTION_COST`, and at least one
+    /// batch, so the store stays free for heartbeats between transactions.
+    /// Returns how many batches it merged, or `None` when the sync config
+    /// changed since `generation`. When a batch fails, the ones before it stay
+    /// merged and the error is returned, as when each batch had its own
+    /// transaction.
+    pub fn merge_pulled(
+        &mut self,
+        generation: i64,
+        batches: &[(Option<crate::sync::Batch>, i64)],
+    ) -> Result<Option<usize>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !same_generation(&tx, generation)? {
+            return Ok(None);
+        }
+        let mut cost = 0;
+        for (merged, (batch, cursor)) in batches.iter().enumerate() {
+            cost += PULL_BATCH_COST + batch.as_ref().map_or(0, |b| b.spans.len());
+            if merged > 0 && cost > PULL_TRANSACTION_COST {
+                tx.commit()?;
+                return Ok(Some(merged));
             }
-            tx.commit()?;
-            return Ok(true);
+            let result = match batch {
+                None => advance(&tx, meta::PULL_CURSOR, *cursor),
+                Some(batch) => Self::merge(
+                    &tx,
+                    &self.device_id,
+                    batch,
+                    Some((meta::PULL_CURSOR, *cursor)),
+                ),
+            };
+            if let Err(e) = result {
+                // Merge the batches before the failed one again on their own,
+                // so they stay merged as when each had its own transaction. A
+                // savepoint per batch would do the same, but it journals every
+                // page each batch touches.
+                drop(tx);
+                if merged > 0 {
+                    self.merge_pulled(generation, &batches[..merged])?;
+                }
+                return Err(e);
+            }
+        }
+        tx.commit()?;
+        Ok(Some(batches.len()))
+    }
+
+    /// Applies a batch of spans from another device (the highest `rev` wins)
+    /// and, given `position`, moves that sync position past it.
+    fn merge(
+        tx: &rusqlite::Transaction,
+        own_device_id: &str,
+        batch: &crate::sync::Batch,
+        position: Option<(&str, i64)>,
+    ) -> Result<()> {
+        let device_id = &batch.device.id;
+        let filters = batch.filters.as_ref();
+        if device_id == own_device_id {
+            if let Some((key, value)) = position {
+                advance(tx, key, value)?;
+            }
+            return Ok(());
         }
         let value = tx
             .query_row(
@@ -543,10 +597,10 @@ impl Store {
             .is_some_and(|f| (f.set_at_ms, &f.set_by) > (current.set_at_ms, &current.set_by));
         if let Some(filters) = filters.filter(|_| adopted) {
             current = filters.clone();
-            put_meta(&tx, meta::SITE_FILTERS, Some(&current.serialize()))?;
-            scrub(&tx, &self.device_id, &current.domains)?;
+            put_meta(tx, meta::SITE_FILTERS, Some(&current.serialize()))?;
+            scrub(tx, own_device_id, &current.domains)?;
             if !current.domains.is_empty() {
-                put_meta(&tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1"))?;
+                put_meta(tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1"))?;
             }
         }
         tx.execute(
@@ -581,20 +635,19 @@ impl Store {
             }
         }
         if let Some((key, value)) = position {
-            advance(&tx, key, value)?;
+            advance(tx, key, value)?;
             // Batches already read from this relay do not need forwarding back to it.
-            let mut vector = relay_vector(&tx, &self.device_id)?;
+            let mut vector = relay_vector(tx, own_device_id)?;
             let rev = batch.spans.iter().map(|s| s.rev).max().unwrap_or(0);
             let known = vector.entry(device_id.clone()).or_default();
             *known = (*known).max(rev);
             put_meta(
-                &tx,
+                tx,
                 meta::RELAY_PUSHED,
                 Some(&serde_json::to_string(&vector).expect("vector serializes")),
             )?;
         }
-        tx.commit()?;
-        Ok(true)
+        Ok(())
     }
 
     pub fn vector(&self, account: &str) -> Result<Vector> {
@@ -1303,6 +1356,59 @@ mod tests {
         assert_eq!(store.peer_addresses().unwrap(), ["127.0.0.1:7854"]);
         store.peer_failed(generation, "127.0.0.1:7854").unwrap();
         assert_eq!(store.peer_addresses().unwrap(), Vec::<String>::new());
+    }
+
+    /// A crash between two transactions leaves the store as this first call
+    /// does: every committed batch covered by the cursor, nothing after it.
+    #[test]
+    fn a_page_too_big_for_one_transaction_commits_in_prefixes_with_their_cursor() {
+        let mut store = Store::open(":memory:", true).unwrap();
+        let code = crate::sync::encode_code(&[7; 32]);
+        store.set_sync_config(Some((None, &code))).unwrap();
+        let generation = store.meta_i64(meta::SYNC_GENERATION).unwrap();
+        let batch = |first_rev: i64| {
+            Some(crate::sync::Batch {
+                device: crate::sync::WireDevice {
+                    id: "remote".into(),
+                    name: "Other".into(),
+                    platform: Platform::Android,
+                },
+                spans: (first_rev..first_rev + 400)
+                    .map(|rev| Span {
+                        device_id: "remote".into(),
+                        id: format!("s{rev}"),
+                        start_ms: rev * 1_000,
+                        end_ms: rev * 1_000 + 500,
+                        app_id: "terminal".into(),
+                        app_name: "Terminal".into(),
+                        domain: None,
+                        rev,
+                    })
+                    .collect(),
+                filters: None,
+            })
+        };
+        let page = [
+            (batch(1), 10),
+            (None, 11),
+            (batch(401), 12),
+            (batch(801), 13),
+        ];
+        let progress = |store: &Store| {
+            (
+                store.meta_i64(meta::PULL_CURSOR).unwrap(),
+                store.relay_vector().unwrap().get("remote").copied(),
+                store.recent_spans(10_000).unwrap().len(),
+            )
+        };
+        assert_eq!(store.merge_pulled(generation, &page).unwrap(), Some(3));
+        assert_eq!(progress(&store), (12, Some(800), 800));
+        assert_eq!(store.merge_pulled(generation, &page[3..]).unwrap(), Some(1));
+        assert_eq!(progress(&store), (13, Some(1200), 1200));
+        assert_eq!(
+            store.merge_pulled(generation - 1, &page[3..]).unwrap(),
+            None
+        );
     }
 
     #[test]
