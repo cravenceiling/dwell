@@ -1519,6 +1519,14 @@ mod tests {
                 .unwrap(),
             0
         );
+        // 2 is MEMORY: a scrub's sorts and statement journals must not reach temp files.
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "temp_store", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
         store
             .add_hint(0, "chrome", true, "mail.example.com")
             .unwrap();
