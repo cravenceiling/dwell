@@ -30,6 +30,10 @@ pub struct Hint {
 
 /// The schema stores apps, domains and times. It has no column for a URL or a
 /// title, so neither can reach the file or a sync batch.
+///
+/// `Store::open` also builds `spans_len` on `end_ms - start_ms` after these
+/// run. A migration that drops or rewrites `start_ms` or `end_ms` must drop
+/// that index first, or it fails on every file this build has opened.
 const MIGRATIONS: &[&str] = &[
     r#"
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
