@@ -509,27 +509,29 @@ impl Store {
 
     /// Applies a batch of spans from another device (the highest `rev` wins)
     /// and moves the pull cursor past it, unless the sync config changed since
-    /// `generation`. Returns whether it wrote.
+    /// `generation`. Returns `None` when it wrote nothing because of that,
+    /// otherwise whether it adopted the batch's site filters, which leaves
+    /// filter maintenance for the caller to run.
     pub fn merge_remote(
         &mut self,
         generation: i64,
         batch: &crate::sync::Batch,
         position: Option<(&str, i64)>,
-    ) -> Result<bool> {
+    ) -> Result<Option<bool>> {
         let device_id = &batch.device.id;
         let filters = batch.filters.as_ref();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !same_generation(&tx, generation)? {
-            return Ok(false);
+            return Ok(None);
         }
         if device_id == &self.device_id {
             if let Some((key, value)) = position {
                 advance(&tx, key, value)?;
             }
             tx.commit()?;
-            return Ok(true);
+            return Ok(Some(false));
         }
         let value = tx
             .query_row(
@@ -594,7 +596,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(true)
+        Ok(Some(adopted))
     }
 
     pub fn vector(&self, account: &str) -> Result<Vector> {
