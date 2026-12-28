@@ -150,7 +150,7 @@ GET  /v1/spaces/{space_id}/batches?after=0&limit=200
 GET  /health -> "ok"
 ```
 
-`head` is the newest cursor in the space, 0 when it is empty. Request bodies are capped at 8 MiB. A page holds at most 200 batches (`limit` is clamped to 1..200) and stops before its batches pass 4 MiB, but always holds at least one, so no page is larger than about 8 MiB. The client reads responses up to 16 MiB.
+`head` is the newest cursor in the space, 0 when it is empty. Request bodies are capped at 8 MiB. A page holds at most 200 batches (`limit` is clamped to 1..200) and stops before its batches pass 4 MiB, but always holds at least one, so no page is larger than about 8 MiB. The client reads responses up to 16 MiB. A 4 MiB page takes over four minutes at 16 KB/s, so the client gives up when looking up or connecting takes 30 s, when a read or write makes no progress for 30 s, or when one request passes 30 minutes. The next sync resumes from the committed batches.
 
 ## Platform collectors
 

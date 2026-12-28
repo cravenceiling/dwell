@@ -321,22 +321,38 @@ pub struct Client {
     agent: ureq::Agent,
     base: String,
     keys: Keys,
+    stall: Duration,
 }
+
+/// How long the relay may send or accept nothing before a request fails.
+const STALL: Duration = Duration::from_secs(30);
 
 impl Client {
     pub fn new(server_url: &str, keys: Keys) -> Client {
+        Client::with_stall(server_url, keys, STALL)
+    }
+
+    fn with_stall(server_url: &str, keys: Keys, stall: Duration) -> Client {
         // The API never redirects. Following one would let a server move
         // the client to plain http, or to an address the https rule refuses.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        // A 4 MiB page takes minutes on a slow link, so a silent server is
+        // caught by the per-read and per-write limits, which restart on every
+        // socket operation, and the overall cap is loose.
+        let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(60)))
+            .timeout_global(Some(Duration::from_secs(30 * 60)))
+            .timeout_resolve(Some(stall))
+            .timeout_connect(Some(stall))
+            .timeout_per_read(Some(stall))
+            .timeout_per_write(Some(stall))
             .build()
             .into();
         Client {
             agent,
             base: server_url.trim_end_matches('/').to_owned(),
             keys,
+            stall,
         }
     }
 
@@ -358,10 +374,22 @@ impl Client {
         format!("Bearer {}", self.keys.auth_token)
     }
 
+    fn network(&self, e: ureq::Error) -> DwellError {
+        use ureq::Timeout::{PerRead, PerWrite};
+        DwellError::Network(match e {
+            ureq::Error::Timeout(PerRead | PerWrite) => format!(
+                "the server sent or took nothing for {} s",
+                self.stall.as_secs()
+            ),
+            e => e.to_string(),
+        })
+    }
+
     fn read<T: serde::de::DeserializeOwned>(
+        &self,
         response: std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<T> {
-        let mut response = response.map_err(|e| DwellError::Network(e.to_string()))?;
+        let mut response = response.map_err(|e| self.network(e))?;
         let status = response.status().as_u16();
         if (300..400).contains(&status) {
             let to = response
@@ -382,7 +410,7 @@ impl Client {
             .with_config()
             .limit(MAX_RESPONSE_BYTES)
             .read_to_string()
-            .map_err(|e| DwellError::Network(e.to_string()))?;
+            .map_err(|e| self.network(e))?;
         if !(200..300).contains(&status) {
             return Err(DwellError::Server {
                 status,
@@ -402,7 +430,7 @@ impl Client {
             .header("Authorization", &self.bearer())
             .header("Content-Type", "application/json")
             .send(body);
-        Self::read::<PushResponse>(response).map(|_| ())
+        self.read::<PushResponse>(response).map(|_| ())
     }
 
     pub fn pull(&self, after: i64) -> Result<Page> {
@@ -412,7 +440,7 @@ impl Client {
             .get(&url)
             .header("Authorization", &self.bearer())
             .call();
-        Self::read(response)
+        self.read(response)
     }
 }
 
@@ -990,5 +1018,75 @@ mod tests {
         ));
         assert!(server_hits.load(std::sync::atomic::Ordering::SeqCst) >= 3);
         assert_eq!(target_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Takes one request and hands the connection to `respond`.
+    fn one_request(respond: impl FnOnce(std::net::TcpStream) + Send + 'static) -> String {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // A pull is a GET, so the request ends with its headers.
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !request.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                assert_ne!(n, 0, "the client closed before sending its request");
+                request.extend_from_slice(&buf[..n]);
+            }
+            respond(stream);
+        });
+        url
+    }
+
+    #[test]
+    fn a_server_that_goes_silent_fails_after_the_stall_timeout() {
+        let server = one_request(|mut stream| {
+            use std::io::{Read, Write};
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{{").unwrap();
+            // Hold the connection open, sending nothing, until the client leaves.
+            let _ = stream.read(&mut [0u8; 1]);
+        });
+        let keys = Keys::derive(&encode_code(&[12u8; 32])).unwrap();
+        let client = Client::with_stall(&server, keys, Duration::from_secs(2));
+        let started = std::time::Instant::now();
+        let result = client.pull(0);
+        let elapsed = started.elapsed();
+        match result {
+            Err(DwellError::Network(message)) => {
+                assert_eq!(message, "the server sent or took nothing for 2 s")
+            }
+            other => panic!("expected a stall, got {:?}", other.err()),
+        }
+        assert!(
+            elapsed >= Duration::from_millis(1900) && elapsed < Duration::from_secs(6),
+            "{elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn a_slow_body_that_keeps_moving_finishes() {
+        let body = r#"{"batches": [],     "more": false,    "head": 7}"#;
+        let server = one_request(move |mut stream| {
+            use std::io::Write;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 48\r\n\r\n")
+                .unwrap();
+            // Ten pieces half a second apart: 4.5 s in all, past twice the
+            // 2 s stall.
+            for (i, piece) in body.as_bytes().chunks(5).enumerate() {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                stream.write_all(piece).unwrap();
+            }
+        });
+        let keys = Keys::derive(&encode_code(&[13u8; 32])).unwrap();
+        let client = Client::with_stall(&server, keys, Duration::from_secs(2));
+        let started = std::time::Instant::now();
+        let page = client.pull(0).unwrap();
+        assert_eq!((page.batches.len(), page.more, page.head), (0, false, 7));
+        assert!(started.elapsed() >= Duration::from_millis(4500));
     }
 }
