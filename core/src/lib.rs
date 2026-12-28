@@ -377,7 +377,7 @@ impl Dwell {
                 .collect();
             let mut done = 0;
             while done < batches.len() {
-                let Some(merged) = self
+                let Some((merged, adopted)) = self
                     .inner
                     .store()
                     .merge_pulled(generation, &batches[done..])?
@@ -389,10 +389,11 @@ impl Dwell {
                     pulled += batch.as_ref().map_or(0, |b| b.spans.len() as u64);
                     skipped += u64::from(batch.is_none() && item.envelope.device_id != own_id);
                 }
-                if chunk
-                    .iter()
-                    .any(|(batch, _)| batch.as_ref().is_some_and(|b| b.filters.is_some()))
-                {
+                // Every batch carries the filters once any are set, so only a
+                // newer list pays for maintenance. Running it here, not at the
+                // end, keeps a long pull from leaving hidden sites in free
+                // pages and the WAL until it finishes.
+                if adopted {
                     self.inner.finish_scrub();
                 }
                 done += merged;
@@ -886,6 +887,231 @@ mod tests {
             store.set_meta(store::meta::SYNC_CODE, Some(&code)).unwrap();
         }
         (dir, m)
+    }
+
+    fn filters(set_at_ms: i64) -> filters::Filters {
+        filters::Filters {
+            domains: vec!["example.com".into()],
+            set_at_ms,
+            set_by: "remote".into(),
+        }
+    }
+
+    fn remote_batch(rev: i64, filters: Option<filters::Filters>) -> sync::Batch {
+        sync::Batch {
+            device: sync::WireDevice {
+                id: "remote".into(),
+                name: "Remote".into(),
+                platform: Platform::Linux,
+            },
+            spans: vec![Span {
+                device_id: "remote".into(),
+                id: format!("span-{rev}"),
+                start_ms: rev * 1000,
+                end_ms: rev * 1000 + 500,
+                app_id: "chrome".into(),
+                app_name: "Chrome".into(),
+                domain: Some("mail.example.com".into()),
+                rev,
+            }],
+            filters,
+        }
+    }
+
+    /// One pull page holding `batches` at cursors `after + 1`, `after + 2`, ...
+    fn page(
+        keys: &sync::Keys,
+        after: i64,
+        batches: &[sync::Batch],
+        more: bool,
+    ) -> serde_json::Value {
+        let items: Vec<_> = batches
+            .iter()
+            .zip(after + 1..)
+            .map(|(batch, cursor)| {
+                let mut item = serde_json::to_value(keys.seal(&batch.device.id, batch)).unwrap();
+                item["cursor"] = cursor.into();
+                item
+            })
+            .collect();
+        let head = after + if more { 1000 } else { items.len() as i64 };
+        serde_json::json!({ "batches": items, "more": more, "head": head })
+    }
+
+    /// A file-backed device with sync set to a fake relay, and one span of its
+    /// own on mail.example.com.
+    fn browsing_device() -> (tempfile::TempDir, Arc<Dwell>, tiny_http::Server, sync::Keys) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.db").to_string_lossy().into_owned();
+        let m = Dwell::open(path, "box".into(), Platform::Linux).unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let code = m.new_sync_code();
+        m.set_sync_config(Some(SyncConfig {
+            server_url: Some(format!("http://{}", server.server_addr().to_ip().unwrap())),
+            sync_code: code.clone(),
+        }))
+        .unwrap();
+        m.record_interval(
+            0,
+            10_000,
+            Activity {
+                app_id: "chrome".into(),
+                app_name: "Chrome".into(),
+                web: Some(WebPage {
+                    url: "https://mail.example.com/".into(),
+                }),
+            },
+        )
+        .unwrap();
+        (dir, m, server, sync::Keys::derive(&code).unwrap())
+    }
+
+    fn respond(request: tiny_http::Request, body: &serde_json::Value) {
+        request
+            .respond(tiny_http::Response::from_string(body.to_string()))
+            .unwrap();
+    }
+
+    fn meta(m: &Dwell, key: &str) -> Option<String> {
+        m.inner.store().meta(key).unwrap()
+    }
+
+    fn holds_hidden_site(m: &Dwell, dir: &tempfile::TempDir) -> bool {
+        let wal = std::fs::read(dir.path().join("m.db-wal")).unwrap_or_default();
+        m.recent_spans(10)
+            .unwrap()
+            .iter()
+            .any(|s| s.domain.is_some())
+            || wal
+                .windows(b"mail.example.com".len())
+                .any(|w| w == b"mail.example.com")
+    }
+
+    #[test]
+    fn a_pulled_batch_with_newer_filters_hides_sites_and_runs_maintenance() {
+        let (dir, m, server, keys) = browsing_device();
+        assert!(holds_hidden_site(&m, &dir));
+        let served = std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            respond(
+                request,
+                &page(&keys, 0, &[remote_batch(1, Some(filters(5)))], false),
+            );
+        });
+        let (client, generation) = m.sync_client().unwrap();
+        assert_eq!(m.pull(&client, generation).unwrap(), (1, 0));
+        served.join().unwrap();
+        assert_eq!(m.site_filters().unwrap(), ["example.com"]);
+        assert_eq!(
+            meta(&m, store::meta::FILTERS_VACUUMED).as_deref(),
+            Some("1")
+        );
+        assert_eq!(meta(&m, store::meta::FILTERS_CHECKPOINT_PENDING), None);
+        assert!(!holds_hidden_site(&m, &dir));
+    }
+
+    /// The connection fails on the second page, after the first adopted the
+    /// filters. Maintenance already ran, and the next sync carries on from
+    /// the stored cursor and uploads no hidden site.
+    #[test]
+    fn a_pull_cut_off_after_adopting_filters_already_ran_maintenance() {
+        let (dir, m, server, keys) = browsing_device();
+        let first = page(&keys, 0, &[remote_batch(1, Some(filters(5)))], true);
+        let rest = page(&keys, 1, &[remote_batch(2, Some(filters(5)))], false);
+        let served = std::thread::spawn(move || {
+            respond(server.recv().unwrap(), &first);
+            let cut = server.recv().unwrap();
+            assert!(
+                cut.url()
+                    .ends_with(&format!("after=1&limit={}", sync::PULL_PAGE))
+            );
+            cut.respond(tiny_http::Response::empty(503)).unwrap();
+            server
+        });
+        let (client, generation) = m.sync_client().unwrap();
+        assert!(m.pull(&client, generation).is_err());
+        let server = served.join().unwrap();
+        assert_eq!(m.site_filters().unwrap(), ["example.com"]);
+        assert_eq!(
+            meta(&m, store::meta::FILTERS_VACUUMED).as_deref(),
+            Some("1")
+        );
+        assert_eq!(meta(&m, store::meta::FILTERS_CHECKPOINT_PENDING), None);
+        assert!(!holds_hidden_site(&m, &dir));
+
+        let server = Arc::new(server);
+        let served = std::thread::spawn({
+            let server = server.clone();
+            move || {
+                let request = server.recv().unwrap();
+                assert!(request.url().contains("after=1&"));
+                respond(request, &rest);
+                let mut uploads = Vec::new();
+                for mut request in server.incoming_requests() {
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    uploads.push(body);
+                    respond(request, &serde_json::json!({ "cursor": 2 + uploads.len() }));
+                }
+                uploads
+            }
+        });
+        let report = m.sync_now().unwrap();
+        server.unblock();
+        assert_eq!((report.relay_error, report.pulled_spans), (None, 1));
+        let uploads = served.join().unwrap();
+        assert!(!uploads.is_empty());
+        for upload in uploads {
+            let batch = keys.open(&serde_json::from_str(&upload).unwrap()).unwrap();
+            assert!(
+                !serde_json::to_string(&batch)
+                    .unwrap()
+                    .contains("mail.example.com")
+            );
+        }
+        assert!(!holds_hidden_site(&m, &dir));
+    }
+
+    /// Once filters are set every batch carries them. Batches with the same
+    /// or older filters skip maintenance: a pending checkpoint marked by hand
+    /// stays pending through the pull.
+    #[test]
+    fn batches_with_known_filters_run_no_maintenance() {
+        let (_dir, m, server, keys) = browsing_device();
+        let known = page(&keys, 0, &[remote_batch(1, Some(filters(5)))], false);
+        let repeats = page(
+            &keys,
+            1,
+            &[
+                remote_batch(2, Some(filters(5))),
+                remote_batch(3, Some(filters(4))),
+                remote_batch(4, None),
+            ],
+            false,
+        );
+        let served = std::thread::spawn(move || {
+            respond(server.recv().unwrap(), &known);
+            respond(server.recv().unwrap(), &repeats);
+        });
+        let (client, generation) = m.sync_client().unwrap();
+        assert_eq!(m.pull(&client, generation).unwrap(), (1, 0));
+        assert_eq!(meta(&m, store::meta::FILTERS_CHECKPOINT_PENDING), None);
+        m.inner
+            .store()
+            .set_meta(store::meta::FILTERS_CHECKPOINT_PENDING, Some("1"))
+            .unwrap();
+        assert_eq!(m.pull(&client, generation).unwrap(), (3, 0));
+        served.join().unwrap();
+        assert_eq!(
+            meta(&m, store::meta::FILTERS_CHECKPOINT_PENDING).as_deref(),
+            Some("1")
+        );
+        assert!(
+            m.recent_spans(10)
+                .unwrap()
+                .iter()
+                .all(|s| s.domain.is_none())
+        );
     }
 
     #[test]

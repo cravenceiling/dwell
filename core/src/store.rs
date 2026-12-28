@@ -514,18 +514,24 @@ impl Store {
     }
 
     /// Applies a batch of spans from a LAN peer (the highest `rev` wins),
-    /// unless the sync config changed since `generation`. Returns whether it
-    /// wrote.
-    pub fn merge_remote(&mut self, generation: i64, batch: &crate::sync::Batch) -> Result<bool> {
+    /// unless the sync config changed since `generation`. Returns `None` when
+    /// it wrote nothing because of that, otherwise whether it adopted the
+    /// batch's site filters, which leaves filter maintenance for the caller to
+    /// run.
+    pub fn merge_remote(
+        &mut self,
+        generation: i64,
+        batch: &crate::sync::Batch,
+    ) -> Result<Option<bool>> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !same_generation(&tx, generation)? {
-            return Ok(false);
+            return Ok(None);
         }
-        Self::merge(&tx, &self.device_id, batch, None)?;
+        let adopted = Self::merge(&tx, &self.device_id, batch, None)?;
         tx.commit()?;
-        Ok(true)
+        Ok(Some(adopted))
     }
 
     /// Merges a pulled page's `(batch, cursor)` pairs in order. Each moves the
@@ -534,15 +540,16 @@ impl Store {
     /// one that did not open) only moves the cursor. One transaction takes the
     /// longest prefix that fits `PULL_TRANSACTION_COST`, and at least one
     /// batch, so the store stays free for heartbeats between transactions.
-    /// Returns how many batches it merged, or `None` when the sync config
-    /// changed since `generation`. When a batch fails, the ones before it stay
-    /// merged and the error is returned, as when each batch had its own
-    /// transaction.
+    /// Returns how many batches it merged and whether it adopted site filters
+    /// from any of them, which leaves filter maintenance for the caller to run,
+    /// or `None` when the sync config changed since `generation`. When a batch
+    /// fails, the ones before it stay merged and the error is returned, as when
+    /// each batch had its own transaction.
     pub fn merge_pulled(
         &mut self,
         generation: i64,
         batches: &[(Option<crate::sync::Batch>, i64)],
-    ) -> Result<Option<usize>> {
+    ) -> Result<Option<(usize, bool)>> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -550,14 +557,15 @@ impl Store {
             return Ok(None);
         }
         let mut cost = 0;
+        let mut adopted = false;
         for (merged, (batch, cursor)) in batches.iter().enumerate() {
             cost += PULL_BATCH_COST + batch.as_ref().map_or(0, |b| b.spans.len());
             if merged > 0 && cost > PULL_TRANSACTION_COST {
                 tx.commit()?;
-                return Ok(Some(merged));
+                return Ok(Some((merged, adopted)));
             }
             let result = match batch {
-                None => advance(&tx, meta::PULL_CURSOR, *cursor),
+                None => advance(&tx, meta::PULL_CURSOR, *cursor).map(|()| false),
                 Some(batch) => Self::merge(
                     &tx,
                     &self.device_id,
@@ -565,37 +573,41 @@ impl Store {
                     Some((meta::PULL_CURSOR, *cursor)),
                 ),
             };
-            if let Err(e) = result {
-                // Merge the batches before the failed one again on their own,
-                // so they stay merged as when each had its own transaction. A
-                // savepoint per batch would do the same, but it journals every
-                // page each batch touches.
-                drop(tx);
-                if merged > 0 {
-                    self.merge_pulled(generation, &batches[..merged])?;
+            match result {
+                Ok(newer) => adopted |= newer,
+                Err(e) => {
+                    // Merge the batches before the failed one again on their own,
+                    // so they stay merged as when each had its own transaction. A
+                    // savepoint per batch would do the same, but it journals every
+                    // page each batch touches.
+                    drop(tx);
+                    if merged > 0 {
+                        self.merge_pulled(generation, &batches[..merged])?;
+                    }
+                    return Err(e);
                 }
-                return Err(e);
             }
         }
         tx.commit()?;
-        Ok(Some(batches.len()))
+        Ok(Some((batches.len(), adopted)))
     }
 
     /// Applies a batch of spans from another device (the highest `rev` wins)
-    /// and, given `position`, moves that sync position past it.
+    /// and, given `position`, moves that sync position past it. Returns whether
+    /// it adopted the batch's site filters.
     fn merge(
         tx: &rusqlite::Transaction,
         own_device_id: &str,
         batch: &crate::sync::Batch,
         position: Option<(&str, i64)>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let device_id = &batch.device.id;
         let filters = batch.filters.as_ref();
         if device_id == own_device_id {
             if let Some((key, value)) = position {
                 advance(tx, key, value)?;
             }
-            return Ok(());
+            return Ok(false);
         }
         let value = tx
             .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
@@ -656,7 +668,7 @@ impl Store {
                 Some(&serde_json::to_string(&vector).expect("vector serializes")),
             )?;
         }
-        Ok(())
+        Ok(adopted)
     }
 
     pub fn vector(&self, account: &str) -> Result<Vector> {
@@ -1423,9 +1435,15 @@ mod tests {
                 store.recent_spans(10_000).unwrap().len(),
             )
         };
-        assert_eq!(store.merge_pulled(generation, &page).unwrap(), Some(3));
+        assert_eq!(
+            store.merge_pulled(generation, &page).unwrap(),
+            Some((3, false))
+        );
         assert_eq!(progress(&store), (12, Some(800), 800));
-        assert_eq!(store.merge_pulled(generation, &page[3..]).unwrap(), Some(1));
+        assert_eq!(
+            store.merge_pulled(generation, &page[3..]).unwrap(),
+            Some((1, false))
+        );
         assert_eq!(progress(&store), (13, Some(1200), 1200));
         assert_eq!(
             store.merge_pulled(generation - 1, &page[3..]).unwrap(),
@@ -1677,7 +1695,7 @@ mod tests {
             spans: vec![span("phone", "five-days", start + 1 - 5 * DAY, start + 1)],
             filters: None,
         };
-        assert!(store.merge_remote(generation, &batch, None).unwrap());
+        assert!(store.merge_remote(generation, &batch).unwrap().is_some());
         assert_eq!(ids(&store), ["five-days", "three-days", "zero-inside"]);
         // A handle that could not build the index reads the same spans.
         store.conn.execute_batch("DROP INDEX spans_len").unwrap();
@@ -2095,7 +2113,7 @@ mod tests {
             filters: Some(filters.clone()),
         };
         let generation = new.meta_i64(meta::SYNC_GENERATION).unwrap();
-        assert!(new.merge_remote(generation, &batch, None).unwrap());
+        assert!(new.merge_remote(generation, &batch).unwrap().is_some());
         let tx = old
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -2105,7 +2123,7 @@ mod tests {
         put_meta(&tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1")).unwrap();
         tx.commit().unwrap();
         // The list is already current, so this merge only adds the span.
-        assert!(old.merge_remote(generation, &batch, None).unwrap());
+        assert!(old.merge_remote(generation, &batch).unwrap().is_some());
 
         let after = dump(&new, 8);
         assert_eq!(after, dump(&old, 8));
