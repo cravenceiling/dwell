@@ -78,6 +78,7 @@ impl Session<'_> {
             device: hello.device.clone(),
             spans: vec![],
             filters: Some(hello.filters.clone()),
+            sender: None,
         };
         let Some(adopted) = self.inner.store().merge_remote(self.generation, &batch)? else {
             return Err(network("sync config changed"));

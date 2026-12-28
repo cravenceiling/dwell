@@ -94,6 +94,9 @@ pub mod meta {
     pub const RELAY_PUSHED: &str = "relay_pushed";
     pub const PUSHED_REV: &str = "pushed_rev";
     pub const PULL_CURSOR: &str = "pull_cursor";
+    /// When each origin was last pulled from the relay in a batch it uploaded
+    /// itself, by this device's clock.
+    pub const RELAY_UPLOADERS: &str = "relay_uploaders";
     /// Bumped whenever the sync config changes. A sync started under another
     /// generation must not move this one's positions.
     pub const SYNC_GENERATION: &str = "sync_generation";
@@ -110,6 +113,13 @@ const PULL_TRANSACTION_COST: usize = 1000;
 const PULL_BATCH_COST: usize = 10;
 
 pub type Vector = BTreeMap<String, i64>;
+
+/// How long after an origin's last own upload this device stops forwarding
+/// that origin's rows to the relay. Twice the 15-minute Android sync, so a
+/// phone that syncs on schedule is rarely forwarded; an origin that stops
+/// using the relay is forwarded again within this time.
+pub const SELF_UPLOAD_WINDOW_MS: Millis = 30 * 60 * 1000;
+
 pub type StoredSyncConfig = (Option<String>, String);
 
 pub struct Store {
@@ -441,6 +451,7 @@ impl Store {
             (meta::SYNC_CODE, config.map(|c| c.1)),
             (meta::PUSHED_REV, None),
             (meta::RELAY_PUSHED, None),
+            (meta::RELAY_UPLOADERS, None),
             (meta::FILTERS_PUSHED, None),
             (meta::PULL_CURSOR, None),
         ] {
@@ -489,6 +500,7 @@ impl Store {
             (meta::SYNC_SERVER, server_url),
             (meta::PUSHED_REV, None),
             (meta::RELAY_PUSHED, None),
+            (meta::RELAY_UPLOADERS, None),
             (meta::FILTERS_PUSHED, None),
             (meta::PULL_CURSOR, None),
         ] {
@@ -536,10 +548,10 @@ impl Store {
 
     /// Merges a pulled page's `(batch, cursor)` pairs in order. Each moves the
     /// pull cursor past itself in the same transaction as its spans, so the
-    /// cursor never covers a batch that is not stored. A `None` batch (own, or
-    /// one that did not open) only moves the cursor. One transaction takes the
-    /// longest prefix that fits `PULL_TRANSACTION_COST`, and at least one
-    /// batch, so the store stays free for heartbeats between transactions.
+    /// cursor never covers a batch that is not stored. A `None` batch (one that
+    /// did not open) only moves the cursor. One transaction takes the longest
+    /// prefix that fits `PULL_TRANSACTION_COST`, and at least one batch, so the
+    /// store stays free for heartbeats between transactions.
     /// Returns how many batches it merged and whether it adopted site filters
     /// from any of them, which leaves filter maintenance for the caller to run,
     /// or `None` when the sync config changed since `generation`. When a batch
@@ -606,6 +618,34 @@ impl Store {
         if device_id == own_device_id {
             if let Some((key, value)) = position {
                 advance(tx, key, value)?;
+                // A peer uploaded rows of this device, or an upload of its own
+                // lost its reply. The upload position moves past the own rows
+                // the relay now holds at their current rev, and stops at the
+                // first one it lacks, so a restored device never skips rows.
+                let relayed: HashSet<(&str, i64)> =
+                    batch.spans.iter().map(|s| (s.id.as_str(), s.rev)).collect();
+                let mut vector = relay_vector(tx, own_device_id)?;
+                let pushed = vector.entry(device_id.clone()).or_default();
+                let mut stmt = tx.prepare(
+                    "SELECT id, rev FROM spans WHERE device_id = ?1 AND rev > ?2 ORDER BY rev",
+                )?;
+                let mut rows = stmt.query(params![device_id, *pushed])?;
+                let mut held = *pushed;
+                while let Some(row) = rows.next()? {
+                    let (id, rev): (String, i64) = (row.get(0)?, row.get(1)?);
+                    if !relayed.contains(&(id.as_str(), rev)) {
+                        break;
+                    }
+                    held = rev;
+                }
+                if held > *pushed {
+                    *pushed = held;
+                    put_meta(
+                        tx,
+                        meta::RELAY_PUSHED,
+                        Some(&serde_json::to_string(&vector).expect("vector serializes")),
+                    )?;
+                }
             }
             return Ok(false);
         }
@@ -667,8 +707,34 @@ impl Store {
                 meta::RELAY_PUSHED,
                 Some(&serde_json::to_string(&vector).expect("vector serializes")),
             )?;
+            if batch.sender.as_deref() == Some(device_id.as_str()) {
+                let now = crate::now_ms();
+                let mut uploaders = relay_uploaders(tx)?;
+                // A time written while the clock ran ahead would count again
+                // once the clock catches up, so stale and future times go.
+                uploaders.retain(|_, at| (now - SELF_UPLOAD_WINDOW_MS..=now).contains(at));
+                uploaders.insert(device_id.clone(), now);
+                put_meta(
+                    tx,
+                    meta::RELAY_UPLOADERS,
+                    Some(&serde_json::to_string(&uploaders).expect("map serializes")),
+                )?;
+            }
         }
         Ok(adopted)
+    }
+
+    /// Origins seen uploading their own rows to the relay within
+    /// `SELF_UPLOAD_WINDOW_MS`. This device leaves their rows to them. A time
+    /// ahead of the clock counts as stale, so a clock set back cannot hold
+    /// rows back for long.
+    pub fn relay_uploaders(&self) -> Result<Vec<String>> {
+        let now = crate::now_ms();
+        Ok(relay_uploaders(&self.conn)?
+            .into_iter()
+            .filter(|(_, at)| (now - SELF_UPLOAD_WINDOW_MS..=now).contains(at))
+            .map(|(origin, _)| origin)
+            .collect())
     }
 
     pub fn vector(&self, account: &str) -> Result<Vector> {
@@ -712,6 +778,7 @@ impl Store {
                 device,
                 spans,
                 filters,
+                sender: None,
             }));
         }
         Ok(None)
@@ -1236,6 +1303,19 @@ fn relay_vector(conn: &Connection, own: &str) -> Result<Vector> {
     )]))
 }
 
+fn relay_uploaders(conn: &Connection) -> Result<BTreeMap<String, Millis>> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [meta::RELAY_UPLOADERS],
+            |r| r.get(0),
+        )
+        .optional()?;
+    value.map_or(Ok(BTreeMap::new()), |value| {
+        serde_json::from_str(&value).map_err(|e| DwellError::Storage(e.to_string()))
+    })
+}
+
 fn same_generation(conn: &Connection, generation: i64) -> Result<bool> {
     let current: Option<String> = conn
         .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
@@ -1420,6 +1500,7 @@ mod tests {
                     })
                     .collect(),
                 filters: None,
+                sender: None,
             })
         };
         let page = [
@@ -1585,12 +1666,13 @@ mod tests {
                 .filter(|s| s.device_id == "remote")
                 .collect(),
             filters: None,
+            sender: None,
         };
         assert_eq!(
             store
                 .merge_pulled(generation, &[(Some(batch), 27)])
                 .unwrap(),
-            Some(1)
+            Some((1, false))
         );
         assert_eq!(
             store.vector(account).unwrap(),
@@ -1694,6 +1776,7 @@ mod tests {
             },
             spans: vec![span("phone", "five-days", start + 1 - 5 * DAY, start + 1)],
             filters: None,
+            sender: None,
         };
         assert!(store.merge_remote(generation, &batch).unwrap().is_some());
         assert_eq!(ids(&store), ["five-days", "three-days", "zero-inside"]);
@@ -2111,6 +2194,7 @@ mod tests {
                 rev: 1,
             }],
             filters: Some(filters.clone()),
+            sender: None,
         };
         let generation = new.meta_i64(meta::SYNC_GENERATION).unwrap();
         assert!(new.merge_remote(generation, &batch).unwrap().is_some());
