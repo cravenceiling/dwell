@@ -95,13 +95,17 @@ pub fn run(shared: &Arc<Shared>, trigger: Trigger) {
         // A failed pull can still have changed local data before it failed.
         if let Some(ui) = shared.ui.get() {
             let filters = shared.store.site_filters();
+            // A hidden window reloads when it is shown or focused again.
+            let shown = ui.dash.is_visible();
             ui.dash.update_if(move |d, tx| {
                 if let Ok(filters) = filters {
                     d.settings.filters = Some(filters);
                 }
-                d.refresh(tx)
+                shown && d.refresh(tx)
             });
-            ui.panel.update_if(|p, tx| p.refresh(tx));
+            if ui.panel.is_visible() {
+                ui.panel.update_if(|p, tx| p.refresh(tx));
+            }
         }
         if again {
             run(&shared, Trigger::Manual);
@@ -627,6 +631,75 @@ mod tests {
             matches!(&s.sync.lock().unwrap().last, Some(LastSync::Ok { report, .. })
             if report.peers == 1 && report.relay_error == Some(DwellError::Network("connection refused".into())))
         );
+    }
+    #[test]
+    fn a_sync_skips_reloading_hidden_windows_but_still_sets_filters() {
+        use crate::app::Handles;
+        use crate::ui::{dash::Dash, dash_view, fatal, panel, panel::Panel};
+        use rune::{App, AppSpec, Env};
+
+        let (_, f, started, release) = fake();
+        // Demo skips the onboarding preference read; a manual run still syncs.
+        let s = shared(f, true);
+        let dash_app = App::new(AppSpec::new(
+            "Dwell",
+            (1280.0, 800.0),
+            || unreachable!(),
+            dash_view::view,
+        ))
+        .init({
+            let s = s.clone();
+            move || Dash::new(s, jiff::civil::date(2026, 10, 28))
+        });
+        let panel_app = App::new(AppSpec::new(
+            "Dwell",
+            panel::SIZE,
+            || unreachable!(),
+            panel::view,
+        ))
+        .init({
+            let s = s.clone();
+            move || Panel::new(s)
+        });
+        let fatal_app = App::new(AppSpec::new(
+            "Dwell",
+            fatal::SIZE,
+            fatal::Fatal::default,
+            fatal::view,
+        ));
+        assert!(
+            s.ui.set(Handles {
+                dash: dash_app.handle(),
+                panel: panel_app.handle(),
+                fatal: fatal_app.handle(),
+                look_away: OnceLock::new(),
+            })
+            .is_ok()
+        );
+        let mut dash = dash_app.headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        let mut panel = panel_app.headless_runtime(panel::SIZE, Env::new(true, 1.0));
+        dash.frame(0.0);
+        panel.frame(0.0);
+        let (dash_generation, panel_generation) = (dash.state.generation, panel.state.generation);
+
+        run(&s, Trigger::Manual);
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        release.send(()).unwrap();
+        wait_idle(&s);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while dash.state.settings.filters.is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "filters never arrived"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            dash.frame(1.0 / 60.0);
+        }
+        // The panel's update, if any, is queued just after the dashboard's.
+        std::thread::sleep(Duration::from_millis(100));
+        panel.frame(1.0 / 60.0);
+        assert_eq!(dash.state.generation, dash_generation);
+        assert_eq!(panel.state.generation, panel_generation);
     }
     #[test]
     fn demo_manual_sync_reports_18_sent_and_342_received() {
