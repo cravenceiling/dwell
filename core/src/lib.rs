@@ -294,7 +294,12 @@ impl Dwell {
                 if store.meta_i64(store::meta::SYNC_GENERATION)? != generation {
                     return Ok(None);
                 }
-                let vector = store.relay_vector()?;
+                let mut vector = store.relay_vector()?;
+                // An origin that uploads its own rows will upload the ones this
+                // device learned over the LAN too.
+                for origin in store.relay_uploaders()? {
+                    vector.insert(origin, i64::MAX);
+                }
                 let mut batch = store.next_batch(&client.keys().space_id, &vector)?;
                 if batch.is_none() {
                     let filters = store.site_filters()?;
@@ -310,9 +315,11 @@ impl Dwell {
                         },
                         spans: vec![],
                         filters: Some(filters),
+                        sender: None,
                     });
                 }
-                let batch = batch.expect("batch or filters");
+                let mut batch = batch.expect("batch or filters");
+                batch.sender = Some(store.device_id.clone());
                 let max_rev = batch.spans.last().map_or(0, |span| span.rev);
                 let filters_at = batch
                     .filters
@@ -342,6 +349,9 @@ impl Dwell {
         let mut pulled = 0;
         let mut skipped = 0;
         let mut rescanned = false;
+        // A pull that reads the space from the start (a join, a reset, a relay
+        // change or a rescan) is reading old uploads, however few.
+        let mut from_start = false;
         loop {
             let (cursor, own_id) = {
                 let store = self.inner.store();
@@ -350,6 +360,7 @@ impl Dwell {
                     store.device_id.clone(),
                 )
             };
+            from_start |= cursor == 0;
             let page = client.pull(cursor)?;
             // The cursor is past the newest batch the server has. Cursors are
             // not authenticated, so a server or anything in between could have
@@ -367,11 +378,14 @@ impl Dwell {
                 .batches
                 .iter()
                 .map(|item| {
-                    let batch = if item.envelope.device_id == own_id {
-                        None
-                    } else {
-                        client.keys().open(&item.envelope).ok()
-                    };
+                    let mut batch = client.keys().open(&item.envelope).ok();
+                    // Only the last page of an incremental pull holds recent
+                    // uploads. An older self-upload must not hold its origin back.
+                    if (from_start || page.more)
+                        && let Some(batch) = &mut batch
+                    {
+                        batch.sender = None;
+                    }
                     (batch, item.cursor)
                 })
                 .collect();
@@ -386,8 +400,13 @@ impl Dwell {
                 };
                 let chunk = &batches[done..done + merged];
                 for ((batch, _), item) in chunk.iter().zip(&page.batches[done..]) {
+                    // A batch of this device's own rows only moved its upload
+                    // position.
+                    if item.envelope.device_id == own_id {
+                        continue;
+                    }
                     pulled += batch.as_ref().map_or(0, |b| b.spans.len() as u64);
-                    skipped += u64::from(batch.is_none() && item.envelope.device_id != own_id);
+                    skipped += u64::from(batch.is_none());
                 }
                 // Every batch carries the filters once any are set, so only a
                 // newer list pays for maintenance. Running it here, not at the
@@ -915,6 +934,7 @@ mod tests {
                 rev,
             }],
             filters,
+            sender: None,
         }
     }
 
