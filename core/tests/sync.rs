@@ -31,7 +31,8 @@ type Hold = Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>;
 /// while `fail_push` is set, holds the next push or pull response until the
 /// test releases it, and with `poison_next_pull` adds a bogus batch at cursor
 /// `i64::MAX` to the next pull response, as a hostile server or anything
-/// between it and the device could.
+/// between it and the device could. `garble_next_pull` makes the second batch
+/// of the next pull response fail to open.
 #[derive(Default)]
 struct Proxy {
     fail_push: AtomicBool,
@@ -39,6 +40,7 @@ struct Proxy {
     hold_next_push: Hold,
     hold_next_pull: Hold,
     poison_next_pull: AtomicBool,
+    garble_next_pull: AtomicBool,
 }
 
 fn start_proxy(upstream: String) -> (String, Arc<Proxy>) {
@@ -105,6 +107,11 @@ fn forward(agent: &ureq::Agent, shared: &Proxy, upstream: &str, mut request: tin
                 "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "ciphertext": "AAAA",
             }));
         page["head"] = i64::MAX.into();
+        body = serde_json::to_vec(&page).unwrap();
+    }
+    if !is_push && shared.garble_next_pull.swap(false, Ordering::SeqCst) {
+        let mut page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        page["batches"][1]["ciphertext"] = "AAAA".into();
         body = serde_json::to_vec(&page).unwrap();
     }
     let hold = if is_push {
@@ -940,4 +947,93 @@ fn a_failed_pull_skips_the_push_and_reports_the_pull_error() {
             message: String::new()
         })
     );
+}
+
+/// One sync per span, so each span is its own batch at the next server cursor.
+fn push_one_batch_each(m: &Dwell, app_ids: &[&str]) {
+    for (i, app_id) in app_ids.iter().enumerate() {
+        let start = i as i64 * 10_000;
+        m.record_interval(start, start + 5_000, chrome(app_id, None))
+            .unwrap();
+        assert_eq!(counts(m.sync_now().unwrap()), (1, 0));
+    }
+}
+
+fn pulled_apps(m: &Dwell) -> Vec<String> {
+    let mut apps: Vec<String> = m
+        .recent_spans(100)
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.device_id != m.device().id)
+        .map(|s| s.app_id)
+        .collect();
+    apps.sort();
+    apps
+}
+
+/// The relay pull cursor and how far the relay has the origin's spans.
+fn pull_progress(path: &std::path::Path, origin: &str) -> (i64, i64) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let meta = |key: &str| -> String {
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .unwrap()
+    };
+    let relay: std::collections::BTreeMap<String, i64> =
+        serde_json::from_str(&meta("relay_pushed")).unwrap();
+    (meta("pull_cursor").parse().unwrap(), relay[origin])
+}
+
+#[test]
+fn a_batch_that_does_not_open_is_skipped_and_the_rest_of_its_page_merges() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, proxy) = start_proxy(start_server(&dir));
+    let a = open(&dir, "a.db", "A", Platform::Macos);
+    let b = open(&dir, "b.db", "B", Platform::Linux);
+    join(&server, &a.new_sync_code(), &[&a, &b]);
+    push_one_batch_each(&a, &["one", "two", "three"]);
+
+    proxy.garble_next_pull.store(true, Ordering::SeqCst);
+    let report = b.sync_now().unwrap();
+    assert_eq!(report.relay_error, None);
+    assert_eq!((report.pulled_spans, report.skipped_batches), (2, 1));
+    assert_eq!(pulled_apps(&b), ["one", "three"]);
+    assert_eq!(
+        pull_progress(&dir.path().join("b.db"), &a.device().id),
+        (3, 3)
+    );
+    assert_eq!(counts(b.sync_now().unwrap()), (0, 0));
+}
+
+/// A batch that fails to merge fails the pull. The batches before it in the
+/// same page stay merged and covered by the cursor, the failed one and those
+/// after it are not, and the next sync resumes at the failed one.
+#[test]
+fn a_pull_that_fails_mid_page_keeps_what_it_merged_and_resumes_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir);
+    let a = open(&dir, "a.db", "A", Platform::Macos);
+    let b = open(&dir, "b.db", "B", Platform::Linux);
+    join(&server, &a.new_sync_code(), &[&a, &b]);
+    push_one_batch_each(&a, &["one", "two", "boom", "four"]);
+    let b_path = dir.path().join("b.db");
+    let conn = rusqlite::Connection::open(&b_path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER boom BEFORE INSERT ON spans WHEN NEW.app_id = 'boom'
+         BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    )
+    .unwrap();
+
+    let report = b.sync_now().unwrap();
+    assert!(
+        matches!(&report.relay_error, Some(DwellError::Storage(e)) if e.contains("boom")),
+        "{report:?}"
+    );
+    assert_eq!(pulled_apps(&b), ["one", "two"]);
+    assert_eq!(pull_progress(&b_path, &a.device().id), (2, 2));
+
+    conn.execute_batch("DROP TRIGGER boom").unwrap();
+    assert_eq!(counts(b.sync_now().unwrap()), (0, 2));
+    assert_eq!(pulled_apps(&b), ["boom", "four", "one", "two"]);
+    assert_eq!(pull_progress(&b_path, &a.device().id), (4, 4));
+    assert_eq!(counts(b.sync_now().unwrap()), (0, 0));
 }

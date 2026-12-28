@@ -363,35 +363,39 @@ impl Dwell {
                 }
                 continue;
             }
-            for item in &page.batches {
-                let batch = if item.envelope.device_id == own_id {
-                    None
-                } else {
-                    let batch = client.keys().open(&item.envelope).ok();
-                    skipped += u64::from(batch.is_none());
-                    batch
-                };
-                let mut store = self.inner.store();
-                let written = match &batch {
-                    None => store.advance_sync_position(
-                        generation,
-                        store::meta::PULL_CURSOR,
-                        item.cursor,
-                    )?,
-                    Some(batch) => store.merge_remote(
-                        generation,
-                        batch,
-                        Some((store::meta::PULL_CURSOR, item.cursor)),
-                    )?,
-                };
-                drop(store);
-                if !written {
+            let batches: Vec<_> = page
+                .batches
+                .iter()
+                .map(|item| {
+                    let batch = if item.envelope.device_id == own_id {
+                        None
+                    } else {
+                        client.keys().open(&item.envelope).ok()
+                    };
+                    (batch, item.cursor)
+                })
+                .collect();
+            let mut done = 0;
+            while done < batches.len() {
+                let Some(merged) = self
+                    .inner
+                    .store()
+                    .merge_pulled(generation, &batches[done..])?
+                else {
                     return Ok((pulled, skipped));
+                };
+                let chunk = &batches[done..done + merged];
+                for ((batch, _), item) in chunk.iter().zip(&page.batches[done..]) {
+                    pulled += batch.as_ref().map_or(0, |b| b.spans.len() as u64);
+                    skipped += u64::from(batch.is_none() && item.envelope.device_id != own_id);
                 }
-                if batch.as_ref().is_some_and(|b| b.filters.is_some()) {
+                if chunk
+                    .iter()
+                    .any(|(batch, _)| batch.as_ref().is_some_and(|b| b.filters.is_some()))
+                {
                     self.inner.finish_scrub();
                 }
-                pulled += batch.map_or(0, |b| b.spans.len() as u64);
+                done += merged;
             }
             if !page.more || page.batches.is_empty() {
                 return Ok((pulled, skipped));
