@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::mpsc;
 
 use super::*;
@@ -176,11 +176,11 @@ fn filters_scrub_before_export_and_null_wins_equal_revision() {
         filters: None,
     };
     let mut store = c.inner.store();
-    store.merge_remote(generation(&a), &batch, None).unwrap();
+    store.merge_remote(generation(&a), &batch).unwrap();
     batch.spans[0].domain = None;
-    store.merge_remote(generation(&a), &batch, None).unwrap();
+    store.merge_remote(generation(&a), &batch).unwrap();
     batch.spans[0].domain = Some("retained.example".into());
-    store.merge_remote(generation(&a), &batch, None).unwrap();
+    store.merge_remote(generation(&a), &batch).unwrap();
     drop(store);
     assert_eq!(c.recent_spans(1).unwrap()[0].domain, None);
     assert_eq!(c.recent_spans(1).unwrap()[0].rev, 2);
@@ -217,10 +217,7 @@ fn catchup_commits_chunks_and_resumes_after_a_dropped_connection() {
     assert_eq!(batch.spans.len(), 2000);
     assert_eq!((batch.spans[0].rev, batch.spans[1999].rev), (1, 2000));
     let b_generation = generation(&b);
-    b.inner
-        .store()
-        .merge_remote(b_generation, &batch, None)
-        .unwrap();
+    b.inner.store().merge_remote(b_generation, &batch).unwrap();
     drop(wire);
     assert!(responder.join().unwrap().is_err());
     assert_eq!(
@@ -286,10 +283,7 @@ fn an_own_origin_batch_cannot_change_own_data() {
         filters: None,
     };
     let b_generation = generation(&b);
-    b.inner
-        .store()
-        .merge_remote(b_generation, &batch, None)
-        .unwrap();
+    b.inner.store().merge_remote(b_generation, &batch).unwrap();
     let spans = b.recent_spans(1).unwrap();
     assert_eq!((spans[0].end_ms, spans[0].rev), (60_000, 1));
     assert_eq!(b.device().name, "B");
@@ -356,6 +350,12 @@ impl Discovery for FakeDiscovery {
     }
     fn browse(&self) -> Result<Vec<Found>, DwellError> {
         Ok(self.0.lock().unwrap().clone())
+    }
+    fn changes(&self) -> u64 {
+        0
+    }
+    fn wait(&self, stop: &flume::Receiver<()>, _: u64, timeout: Duration) {
+        let _ = stop.recv_timeout(timeout);
     }
 }
 
@@ -468,6 +468,79 @@ fn fake_discovery_counts_one_peer_and_skips_self_and_foreign_tags() {
     assert!(cached.peer_errors.is_empty());
     b_peers.stop();
     a_peers.stop();
+}
+
+#[test]
+fn blocked_listener_survives_a_dropped_peer_and_stops_quickly() {
+    let (a, b) = (device("A", 26), device("B", 26));
+    let b_peers = Peers::with_discovery(
+        Arc::downgrade(&b.inner),
+        fake(vec![]),
+        generation(&b),
+        true,
+        true,
+    )
+    .unwrap();
+    let port = b_peers.port.unwrap();
+    let mut dropped = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    dropped.write_all(&[0x7f; 100]).unwrap();
+    drop(dropped);
+    let a_peers = Peers::with_discovery(
+        Arc::downgrade(&a.inner),
+        fake(vec![]),
+        generation(&a),
+        false,
+        false,
+    )
+    .unwrap();
+    a.record_interval(0, 60_000, terminal()).unwrap();
+    let candidate = Found {
+        tag_ok: true,
+        addrs: vec![format!("127.0.0.1:{port}").parse().unwrap()],
+    };
+    let outcome = a_peers
+        .contact(&a.inner, &candidate, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!((outcome.pushed, outcome.pulled), (1, 0));
+    thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    b_peers.stop();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[test]
+fn stop_returns_when_another_socket_takes_the_wake_connection() {
+    let b = device("B", 27);
+    let b_peers = Peers::with_discovery(
+        Arc::downgrade(&b.inner),
+        fake(vec![]),
+        generation(&b),
+        true,
+        true,
+    )
+    .unwrap();
+    let port = b_peers.port.unwrap();
+    // macOS lets other apps bind loopback on a port a wildcard listener holds. Linux refuses.
+    let others: Vec<_> = ["127.0.0.1", "[::1]"]
+        .into_iter()
+        .filter_map(|ip| {
+            let addr: SocketAddr = format!("{ip}:{port}").parse().unwrap();
+            let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None).ok()?;
+            socket.set_reuse_address(true).ok()?;
+            socket.bind(&addr.into()).ok()?;
+            socket.listen(8).ok()?;
+            Some(socket)
+        })
+        .collect();
+    if others.len() < 2 {
+        b_peers.stop();
+        return;
+    }
+    let started = Instant::now();
+    b_peers.stop();
+    assert!(started.elapsed() < Duration::from_secs(3));
 }
 
 #[test]

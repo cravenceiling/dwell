@@ -30,6 +30,10 @@ pub struct Hint {
 
 /// The schema stores apps, domains and times. It has no column for a URL or a
 /// title, so neither can reach the file or a sync batch.
+///
+/// `Store::open` also builds `spans_len` on `end_ms - start_ms` after these
+/// run. A migration that drops or rewrites `start_ms` or `end_ms` must drop
+/// that index first, or it fails on every file this build has opened.
 const MIGRATIONS: &[&str] = &[
     r#"
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -96,6 +100,14 @@ pub mod meta {
 }
 
 const SPAN_COLUMNS: &str = "device_id, id, start_ms, end_ms, app_id, app_name, domain, rev";
+
+/// Bounds one pulled-page transaction to about half a full batch
+/// (`PUSH_BATCH_SPANS`), so heartbeats wait no longer on the store than they
+/// already do for one big batch. A batch costs its spans plus
+/// `PULL_BATCH_COST` for its fixed statements. A whole page per transaction
+/// saves only a few percent more CPU.
+const PULL_TRANSACTION_COST: usize = 1000;
+const PULL_BATCH_COST: usize = 10;
 
 pub type Vector = BTreeMap<String, i64>;
 pub type StoredSyncConfig = (Option<String>, String);
@@ -179,8 +191,21 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "secure_delete", "ON")?;
+        // Sorts and statement journals would otherwise spill to temp files,
+        // with hidden domain names in them, during a filter scrub. VACUUM runs
+        // on its own connection, so it still builds its copy on disk.
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         conn.pragma_update(None, "journal_size_limit", 0)?;
         migrate(&mut conn, path)?;
+        // Not a migration, so the schema version stays put: an older build
+        // still opens the file, and SQLite keeps the index current on its
+        // writes too. `spans_between` is correct without it, only slower, so a
+        // handle that can't build it now still opens and retries next time.
+        if let Err(e) =
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS spans_len ON spans (end_ms - start_ms)")
+        {
+            eprintln!("Dwell: could not index span lengths, range reads stay slower: {e}");
+        }
 
         let existing: Option<String> = conn
             .query_row(
@@ -473,25 +498,6 @@ impl Store {
         Ok(())
     }
 
-    /// Moves `key` (`PUSHED_REV` or `PULL_CURSOR`) forward to `value`, unless
-    /// the sync config changed since `generation`. Returns whether it wrote.
-    pub fn advance_sync_position(
-        &mut self,
-        generation: i64,
-        key: &str,
-        value: i64,
-    ) -> Result<bool> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !same_generation(&tx, generation)? {
-            return Ok(false);
-        }
-        advance(&tx, key, value)?;
-        tx.commit()?;
-        Ok(true)
-    }
-
     /// Sets the pull cursor back to `0`, so the next pull reads the whole
     /// space again, unless the sync config changed since `generation`.
     /// Returns whether it wrote.
@@ -507,62 +513,129 @@ impl Store {
         Ok(true)
     }
 
-    /// Applies a batch of spans from another device (the highest `rev` wins)
-    /// and moves the pull cursor past it, unless the sync config changed since
-    /// `generation`. Returns `None` when it wrote nothing because of that,
-    /// otherwise whether it adopted the batch's site filters, which leaves
-    /// filter maintenance for the caller to run.
+    /// Applies a batch of spans from a LAN peer (the highest `rev` wins),
+    /// unless the sync config changed since `generation`. Returns `None` when
+    /// it wrote nothing because of that, otherwise whether it adopted the
+    /// batch's site filters, which leaves filter maintenance for the caller to
+    /// run.
     pub fn merge_remote(
         &mut self,
         generation: i64,
         batch: &crate::sync::Batch,
-        position: Option<(&str, i64)>,
     ) -> Result<Option<bool>> {
-        let device_id = &batch.device.id;
-        let filters = batch.filters.as_ref();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !same_generation(&tx, generation)? {
             return Ok(None);
         }
-        if device_id == &self.device_id {
-            if let Some((key, value)) = position {
-                advance(&tx, key, value)?;
+        let adopted = Self::merge(&tx, &self.device_id, batch, None)?;
+        tx.commit()?;
+        Ok(Some(adopted))
+    }
+
+    /// Merges a pulled page's `(batch, cursor)` pairs in order. Each moves the
+    /// pull cursor past itself in the same transaction as its spans, so the
+    /// cursor never covers a batch that is not stored. A `None` batch (own, or
+    /// one that did not open) only moves the cursor. One transaction takes the
+    /// longest prefix that fits `PULL_TRANSACTION_COST`, and at least one
+    /// batch, so the store stays free for heartbeats between transactions.
+    /// Returns how many batches it merged and whether it adopted site filters
+    /// from any of them, which leaves filter maintenance for the caller to run,
+    /// or `None` when the sync config changed since `generation`. When a batch
+    /// fails, the ones before it stay merged and the error is returned, as when
+    /// each batch had its own transaction.
+    pub fn merge_pulled(
+        &mut self,
+        generation: i64,
+        batches: &[(Option<crate::sync::Batch>, i64)],
+    ) -> Result<Option<(usize, bool)>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !same_generation(&tx, generation)? {
+            return Ok(None);
+        }
+        let mut cost = 0;
+        let mut adopted = false;
+        for (merged, (batch, cursor)) in batches.iter().enumerate() {
+            cost += PULL_BATCH_COST + batch.as_ref().map_or(0, |b| b.spans.len());
+            if merged > 0 && cost > PULL_TRANSACTION_COST {
+                tx.commit()?;
+                return Ok(Some((merged, adopted)));
             }
-            tx.commit()?;
-            return Ok(Some(false));
+            let result = match batch {
+                None => advance(&tx, meta::PULL_CURSOR, *cursor).map(|()| false),
+                Some(batch) => Self::merge(
+                    &tx,
+                    &self.device_id,
+                    batch,
+                    Some((meta::PULL_CURSOR, *cursor)),
+                ),
+            };
+            match result {
+                Ok(newer) => adopted |= newer,
+                Err(e) => {
+                    // Merge the batches before the failed one again on their own,
+                    // so they stay merged as when each had its own transaction. A
+                    // savepoint per batch would do the same, but it journals every
+                    // page each batch touches.
+                    drop(tx);
+                    if merged > 0 {
+                        self.merge_pulled(generation, &batches[..merged])?;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(Some((batches.len(), adopted)))
+    }
+
+    /// Applies a batch of spans from another device (the highest `rev` wins)
+    /// and, given `position`, moves that sync position past it. Returns whether
+    /// it adopted the batch's site filters.
+    fn merge(
+        tx: &rusqlite::Transaction,
+        own_device_id: &str,
+        batch: &crate::sync::Batch,
+        position: Option<(&str, i64)>,
+    ) -> Result<bool> {
+        let device_id = &batch.device.id;
+        let filters = batch.filters.as_ref();
+        if device_id == own_device_id {
+            if let Some((key, value)) = position {
+                advance(tx, key, value)?;
+            }
+            return Ok(false);
         }
         let value = tx
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [meta::SITE_FILTERS],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+            .query_row([meta::SITE_FILTERS], |r| r.get(0))
             .optional()?;
         let mut current = Filters::parse(value);
         let adopted = filters
             .is_some_and(|f| (f.set_at_ms, &f.set_by) > (current.set_at_ms, &current.set_by));
         if let Some(filters) = filters.filter(|_| adopted) {
             current = filters.clone();
-            put_meta(&tx, meta::SITE_FILTERS, Some(&current.serialize()))?;
-            scrub(&tx, &self.device_id, &current.domains)?;
+            put_meta(tx, meta::SITE_FILTERS, Some(&current.serialize()))?;
+            scrub(tx, own_device_id, &current.domains)?;
             if !current.domains.is_empty() {
-                put_meta(&tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1"))?;
+                put_meta(tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1"))?;
             }
         }
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO devices (id, name, platform, account) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, platform = excluded.platform, account = excluded.account",
-            params![
-                device_id,
-                batch.device.name,
-                platform_str(batch.device.platform),
-                crate::sync::Keys::derive(&tx.query_row("SELECT value FROM meta WHERE key = ?1", [meta::SYNC_CODE], |r| r.get::<_, String>(0))?)?.space_id
-            ],
-        )?;
+        )?
+        .execute(params![
+            device_id,
+            batch.device.name,
+            platform_str(batch.device.platform),
+            crate::sync::Keys::derive(&tx.prepare_cached("SELECT value FROM meta WHERE key = ?1")?.query_row([meta::SYNC_CODE], |r| r.get::<_, String>(0))?)?.space_id
+        ])?;
         {
-            let mut stmt = tx.prepare(&format!(
+            let mut stmt = tx.prepare_cached(&format!(
                 "INSERT INTO spans ({SPAN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (device_id, id) DO UPDATE SET
                     start_ms = excluded.start_ms, end_ms = excluded.end_ms, app_id = excluded.app_id,
@@ -583,24 +656,26 @@ impl Store {
             }
         }
         if let Some((key, value)) = position {
-            advance(&tx, key, value)?;
+            advance(tx, key, value)?;
             // Batches already read from this relay do not need forwarding back to it.
-            let mut vector = relay_vector(&tx, &self.device_id)?;
+            let mut vector = relay_vector(tx, own_device_id)?;
             let rev = batch.spans.iter().map(|s| s.rev).max().unwrap_or(0);
             let known = vector.entry(device_id.clone()).or_default();
             *known = (*known).max(rev);
             put_meta(
-                &tx,
+                tx,
                 meta::RELAY_PUSHED,
                 Some(&serde_json::to_string(&vector).expect("vector serializes")),
             )?;
         }
-        tx.commit()?;
-        Ok(Some(adopted))
+        Ok(adopted)
     }
 
     pub fn vector(&self, account: &str) -> Result<Vector> {
-        let mut stmt = self.conn.prepare("SELECT s.device_id, MAX(s.rev) FROM spans s JOIN devices d ON d.id = s.device_id WHERE d.account = ?1 GROUP BY s.device_id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id, (SELECT MAX(rev) FROM spans WHERE device_id = d.id) AS latest_rev
+             FROM devices d WHERE d.account = ?1 AND latest_rev IS NOT NULL",
+        )?;
         Ok(stmt
             .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
@@ -772,9 +847,19 @@ impl Store {
         end_ms: Millis,
         device_id: Option<&str>,
     ) -> Result<Vec<Span>> {
+        // `end_ms > ?1` alone gives `spans_start` no lower bound, so every older
+        // span would be read. A span ending after ?1 starts after ?1 minus its
+        // length, and no span is longer than the longest, which `spans_len`
+        // finds in one lookup. Past i64 the length or the bound turns REAL and
+        // rounds, so then, and for an empty table or only inverted spans, the
+        // bound is i64::MIN.
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {SPAN_COLUMNS} FROM spans
-             WHERE start_ms < ?2 AND end_ms > ?1 AND (?3 IS NULL OR device_id = ?3)"
+             WHERE start_ms < ?2 AND end_ms > ?1 AND (?3 IS NULL OR device_id = ?3)
+                AND start_ms >= (SELECT CASE WHEN typeof(m) = 'integer' AND m >= 0
+                                              AND ?1 > -9223372036854775807 + m
+                                         THEN ?1 - m + 1 ELSE -9223372036854775808 END
+                                 FROM (SELECT MAX(end_ms - start_ms) AS m FROM spans))"
         ))?;
         let rows = stmt.query_map(params![start_ms, end_ms, device_id], span_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1075,12 +1160,17 @@ fn scrub(tx: &rusqlite::Transaction, device_id: &str, domains: &[String]) -> Res
             .filter(|domain| filters.hides(domain))
             .collect()
     };
-    for domain in matching {
+    if !matching.is_empty() {
+        // spans has no index on domain, so each statement below is a full
+        // pass. They run once for all matching domains, since one filter can
+        // match hundreds of subdomains. json_each needs no temp table.
+        let matching = serde_json::to_string(&matching).expect("domains serialize");
         let own: Vec<(Span, Option<String>)> = {
             let mut stmt = tx.prepare(&format!(
-                "SELECT {SPAN_COLUMNS}, interval_id FROM spans WHERE device_id = ?2 AND domain = ?1"
+                "SELECT {SPAN_COLUMNS}, interval_id FROM spans
+                 WHERE device_id = ?1 AND domain IN (SELECT value FROM json_each(?2))"
             ))?;
-            stmt.query_map(params![domain, device_id], |r| {
+            stmt.query_map(params![device_id, matching], |r| {
                 Ok((span_from_row(r)?, r.get(8)?))
             })?
             .collect::<rusqlite::Result<_>>()?
@@ -1090,12 +1180,13 @@ fn scrub(tx: &rusqlite::Transaction, device_id: &str, domains: &[String]) -> Res
             upsert_own(tx, device_id, span, interval_id.as_deref())?;
         }
         tx.execute(
-            "UPDATE spans SET domain = NULL WHERE device_id != ?2 AND domain = ?1",
-            params![domain, device_id],
+            "UPDATE spans SET domain = NULL
+             WHERE device_id != ?1 AND domain IN (SELECT value FROM json_each(?2))",
+            params![device_id, matching],
         )?;
         tx.execute(
-            "UPDATE web_hints SET domain = '' WHERE domain = ?1",
-            [domain],
+            "UPDATE web_hints SET domain = '' WHERE domain IN (SELECT value FROM json_each(?1))",
+            [matching],
         )?;
     }
     let value = tx
@@ -1115,32 +1206,29 @@ fn scrub(tx: &rusqlite::Transaction, device_id: &str, domains: &[String]) -> Res
 
 fn put_meta(conn: &Connection, key: &str, value: Option<&str>) -> Result<()> {
     match value {
-        Some(v) => conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            params![key, v],
-        )?,
-        None => conn.execute("DELETE FROM meta WHERE key = ?1", [key])?,
+        Some(v) => conn
+            .prepare_cached(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            )?
+            .execute(params![key, v])?,
+        None => conn
+            .prepare_cached("DELETE FROM meta WHERE key = ?1")?
+            .execute([key])?,
     };
     Ok(())
 }
 
 fn relay_vector(conn: &Connection, own: &str) -> Result<Vector> {
     let value: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            [meta::RELAY_PUSHED],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([meta::RELAY_PUSHED], |r| r.get(0))
         .optional()?;
     if let Some(value) = value {
         return serde_json::from_str(&value).map_err(|e| DwellError::Storage(e.to_string()));
     }
     let rev: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            [meta::PUSHED_REV],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([meta::PUSHED_REV], |r| r.get(0))
         .optional()?;
     Ok(BTreeMap::from([(
         own.to_owned(),
@@ -1150,11 +1238,8 @@ fn relay_vector(conn: &Connection, own: &str) -> Result<Vector> {
 
 fn same_generation(conn: &Connection, generation: i64) -> Result<bool> {
     let current: Option<String> = conn
-        .query_row(
-            "SELECT value FROM meta WHERE key = ?1",
-            [meta::SYNC_GENERATION],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([meta::SYNC_GENERATION], |r| r.get(0))
         .optional()?;
     Ok(current.and_then(|v| v.parse().ok()).unwrap_or(0) == generation)
 }
@@ -1162,12 +1247,12 @@ fn same_generation(conn: &Connection, generation: i64) -> Result<bool> {
 /// Sync positions only move forward, so two syncs racing on one database
 /// cannot move one back.
 fn advance(conn: &Connection, key: &str, value: i64) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO meta (key, value) VALUES (?1, ?2)
          ON CONFLICT (key) DO UPDATE
          SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
-        params![key, value.to_string()],
-    )?;
+    )?
+    .execute(params![key, value.to_string()])?;
     Ok(())
 }
 
@@ -1307,6 +1392,65 @@ mod tests {
         assert_eq!(store.peer_addresses().unwrap(), Vec::<String>::new());
     }
 
+    /// A crash between two transactions leaves the store as this first call
+    /// does: every committed batch covered by the cursor, nothing after it.
+    #[test]
+    fn a_page_too_big_for_one_transaction_commits_in_prefixes_with_their_cursor() {
+        let mut store = Store::open(":memory:", true).unwrap();
+        let code = crate::sync::encode_code(&[7; 32]);
+        store.set_sync_config(Some((None, &code))).unwrap();
+        let generation = store.meta_i64(meta::SYNC_GENERATION).unwrap();
+        let batch = |first_rev: i64| {
+            Some(crate::sync::Batch {
+                device: crate::sync::WireDevice {
+                    id: "remote".into(),
+                    name: "Other".into(),
+                    platform: Platform::Android,
+                },
+                spans: (first_rev..first_rev + 400)
+                    .map(|rev| Span {
+                        device_id: "remote".into(),
+                        id: format!("s{rev}"),
+                        start_ms: rev * 1_000,
+                        end_ms: rev * 1_000 + 500,
+                        app_id: "terminal".into(),
+                        app_name: "Terminal".into(),
+                        domain: None,
+                        rev,
+                    })
+                    .collect(),
+                filters: None,
+            })
+        };
+        let page = [
+            (batch(1), 10),
+            (None, 11),
+            (batch(401), 12),
+            (batch(801), 13),
+        ];
+        let progress = |store: &Store| {
+            (
+                store.meta_i64(meta::PULL_CURSOR).unwrap(),
+                store.relay_vector().unwrap().get("remote").copied(),
+                store.recent_spans(10_000).unwrap().len(),
+            )
+        };
+        assert_eq!(
+            store.merge_pulled(generation, &page).unwrap(),
+            Some((3, false))
+        );
+        assert_eq!(progress(&store), (12, Some(800), 800));
+        assert_eq!(
+            store.merge_pulled(generation, &page[3..]).unwrap(),
+            Some((1, false))
+        );
+        assert_eq!(progress(&store), (13, Some(1200), 1200));
+        assert_eq!(
+            store.merge_pulled(generation - 1, &page[3..]).unwrap(),
+            None
+        );
+    }
+
     #[test]
     fn relay_changes_preserve_peers_account_generation_and_reset_only_relay_progress() {
         let mut store = Store::open(":memory:", true).unwrap();
@@ -1414,6 +1558,16 @@ mod tests {
                 .unwrap(),
             3
         );
+        assert!(
+            store
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'spans_len')",
+                    [],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap()
+        );
         assert_eq!(store.meta("p2p_migrate_accounts").unwrap(), None);
         assert_eq!(store.meta_i64(meta::PULL_CURSOR).unwrap(), 0);
         assert_eq!(store.recent_spans(10).unwrap().len(), 2);
@@ -1432,9 +1586,12 @@ mod tests {
                 .collect(),
             filters: None,
         };
-        store
-            .merge_remote(generation, &batch, Some((meta::PULL_CURSOR, 27)))
-            .unwrap();
+        assert_eq!(
+            store
+                .merge_pulled(generation, &[(Some(batch), 27)])
+                .unwrap(),
+            Some(1)
+        );
         assert_eq!(
             store.vector(account).unwrap(),
             Vector::from([("legacy".into(), 17), ("remote".into(), 4)])
@@ -1451,6 +1608,136 @@ mod tests {
                 .is_none()
         );
         assert_eq!(store.recent_spans(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn vector_holds_only_account_origins_with_spans_and_a_device_row() {
+        let mut store = Store::open(":memory:", true).unwrap();
+        let own = store.device_id.clone();
+        store.put_device(&own, "Desktop", Platform::Linux).unwrap();
+        store
+            .set_sync_config(Some((None, &crate::sync::encode_code(&[7; 32]))))
+            .unwrap();
+        let account = "e44c35f296b205783c35f8bd45da5f74";
+        store
+            .conn
+            .execute_batch(&format!(
+                "INSERT INTO devices (id, name, platform, account) VALUES
+                    ('phone', 'Phone', 'android', '{account}'),
+                    ('tablet', 'Tablet', 'android', '{account}'),
+                    ('other', 'Other', 'linux', 'another-account'),
+                    ('legacy', 'Legacy', 'linux', NULL);
+                 INSERT INTO spans (device_id, id, start_ms, end_ms, app_id, app_name, rev) VALUES
+                    ('{own}', 'a', 0, 1, 'x', 'X', 5),
+                    ('phone', 'b', 0, 1, 'x', 'X', 3),
+                    ('phone', 'c', 0, 1, 'x', 'X', 9),
+                    ('other', 'd', 0, 1, 'x', 'X', 40),
+                    ('legacy', 'e', 0, 1, 'x', 'X', 41),
+                    ('ghost', 'f', 0, 1, 'x', 'X', 42);"
+            ))
+            .unwrap();
+        assert_eq!(
+            store.vector(account).unwrap(),
+            Vector::from([(own, 5), ("phone".into(), 9)])
+        );
+    }
+
+    #[test]
+    fn spans_between_keeps_every_overlap_under_the_length_bound() {
+        const H: Millis = 3_600_000;
+        const DAY: Millis = 24 * H;
+        let start = 100 * DAY;
+        let mut store = Store::open(":memory:", true).unwrap();
+        let own = store.device_id.clone();
+        let span = |device_id: &str, id: &str, start_ms: Millis, end_ms: Millis| Span {
+            device_id: device_id.into(),
+            id: id.into(),
+            start_ms,
+            end_ms,
+            app_id: "terminal".into(),
+            app_name: "Terminal".into(),
+            domain: None,
+            rev: 1,
+        };
+        for s in [
+            span(&own, "three-days", start - 3 * DAY, start + H),
+            span(&own, "ends-at-start", start - H, start),
+            span(&own, "starts-at-end", start + DAY, start + DAY + H),
+            span(&own, "zero-inside", start + 2 * H, start + 2 * H),
+            span(&own, "zero-at-start", start, start),
+            span(&own, "old", start - 10 * DAY, start - 10 * DAY + H),
+        ] {
+            store.put_own_span(s).unwrap();
+        }
+        let ids = |store: &Store| {
+            let mut ids: Vec<String> = store
+                .spans_between(start, start + DAY, None)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&store), ["three-days", "zero-inside"]);
+
+        // The longest span ends 1 ms into the range, so the bound has no slack.
+        store
+            .set_sync_config(Some((None, &crate::sync::encode_code(&[7; 32]))))
+            .unwrap();
+        let generation = store.meta_i64(meta::SYNC_GENERATION).unwrap();
+        let batch = crate::sync::Batch {
+            device: crate::sync::WireDevice {
+                id: "phone".into(),
+                name: "Phone".into(),
+                platform: Platform::Android,
+            },
+            spans: vec![span("phone", "five-days", start + 1 - 5 * DAY, start + 1)],
+            filters: None,
+        };
+        assert!(store.merge_remote(generation, &batch).unwrap().is_some());
+        assert_eq!(ids(&store), ["five-days", "three-days", "zero-inside"]);
+        // A handle that could not build the index reads the same spans.
+        store.conn.execute_batch("DROP INDEX spans_len").unwrap();
+        assert_eq!(ids(&store), ["five-days", "three-days", "zero-inside"]);
+        store
+            .conn
+            .execute_batch("CREATE INDEX spans_len ON spans (end_ms - start_ms)")
+            .unwrap();
+        assert_eq!(
+            store
+                .spans_between(start, start + DAY, Some("phone"))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn spans_between_keeps_spans_whose_length_overflows_i64() {
+        for (start_ms, end_ms, from, to) in [
+            (i64::MIN, 10, 0, 20),
+            (
+                -4611686018427389404,
+                4611686018427388504,
+                4611686018427388503,
+                4611686018427388504,
+            ),
+        ] {
+            let mut store = Store::open(":memory:", true).unwrap();
+            let span = Span {
+                device_id: store.device_id.clone(),
+                id: "long".into(),
+                start_ms,
+                end_ms,
+                app_id: "terminal".into(),
+                app_name: "Terminal".into(),
+                domain: None,
+                rev: 1,
+            };
+            store.put_own_span(span.clone()).unwrap();
+            assert_eq!(store.spans_between(from, to, None).unwrap(), [span]);
+        }
     }
 
     #[test]
@@ -1511,6 +1798,14 @@ mod tests {
                 .unwrap(),
             0
         );
+        // 2 is MEMORY: a scrub's sorts and statement journals must not reach temp files.
+        assert_eq!(
+            store
+                .conn
+                .pragma_query_value(None, "temp_store", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
         store
             .add_hint(0, "chrome", true, "mail.example.com")
             .unwrap();
@@ -1568,5 +1863,296 @@ mod tests {
                 .windows(b"mail.example.com".len())
                 .any(|w| w == b"mail.example.com")
         );
+    }
+
+    /// The per-domain loop `scrub` used before it made one pass for all
+    /// matching domains. The tests check both give the same result.
+    fn scrub_per_domain(
+        tx: &rusqlite::Transaction,
+        device_id: &str,
+        domains: &[String],
+    ) -> Result<()> {
+        if domains.is_empty() {
+            return Ok(());
+        }
+        let filters = Filters {
+            domains: domains.to_vec(),
+            ..Filters::default()
+        };
+        let matching: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT domain FROM spans WHERE domain IS NOT NULL UNION SELECT domain FROM web_hints",
+            )?;
+            stmt.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|domain| filters.hides(domain))
+                .collect()
+        };
+        for domain in matching {
+            let own: Vec<(Span, Option<String>)> = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT {SPAN_COLUMNS}, interval_id FROM spans WHERE device_id = ?2 AND domain = ?1"
+                ))?;
+                stmt.query_map(params![domain, device_id], |r| {
+                    Ok((span_from_row(r)?, r.get(8)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?
+            };
+            for (mut span, interval_id) in own {
+                span.domain = None;
+                upsert_own(tx, device_id, span, interval_id.as_deref())?;
+            }
+            tx.execute(
+                "UPDATE spans SET domain = NULL WHERE device_id != ?2 AND domain = ?1",
+                params![domain, device_id],
+            )?;
+            tx.execute(
+                "UPDATE web_hints SET domain = '' WHERE domain = ?1",
+                [domain],
+            )?;
+        }
+        let value = tx
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [goals::META_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut goals = goals::parse(value);
+        goals
+            .retain(|g| !matches!(&g.target, GoalTarget::Site { domain } if filters.hides(domain)));
+        let value =
+            (!goals.is_empty()).then(|| serde_json::to_string(&goals).expect("goals serialize"));
+        put_meta(tx, goals::META_KEY, value.as_deref())?;
+        Ok(())
+    }
+
+    /// Two stores on copies of one database: own spans (some with an
+    /// interval), a remote device's spans, and hints, over several domains
+    /// that one filter on example.com hides.
+    fn scrub_fixture(dir: &std::path::Path) -> (Store, Store) {
+        let path = dir.join("fixture.db");
+        let mut store = Store::open(path.to_str().unwrap(), true).unwrap();
+        let code = crate::sync::encode_code(&[11; 32]);
+        store
+            .put_device(&store.device_id, "Desktop", Platform::Macos)
+            .unwrap();
+        store.set_sync_config(Some((None, &code))).unwrap();
+        store
+            .put_device("phone", "Phone", Platform::Android)
+            .unwrap();
+        let own = store.device_id.clone();
+        let spans = [
+            (&*own, "o1", Some("a.example.com"), 1),
+            (&own, "o2", Some("b.example.com"), 2),
+            (&own, "o3", Some("a.example.com"), 3),
+            (&own, "o4", Some("example.com"), 4),
+            (&own, "o5", Some("keep.org"), 5),
+            (&own, "o6", None, 6),
+            (&own, "o7", Some("notexample.com"), 7),
+            (&own, "o8", Some("q\"uo\\te.example.com"), 8),
+            ("phone", "p1", Some("mail.example.com"), 40),
+            ("phone", "p2", Some("keep.org"), 41),
+            ("phone", "p3", Some("example.com"), 42),
+            ("phone", "p4", Some("bücher.\"a\\.example.com"), 43),
+        ];
+        for (i, (device, id, domain, rev)) in spans.into_iter().enumerate() {
+            store
+                .conn
+                .execute(
+                    &format!("INSERT INTO spans ({SPAN_COLUMNS}) VALUES (?1, ?2, ?3, ?4, 'app', 'App', ?5, ?6)"),
+                    params![device, id, i as i64 * 1000, i as i64 * 1000 + 500, domain, rev],
+                )
+                .unwrap();
+        }
+        store
+            .conn
+            .execute(
+                "UPDATE spans SET interval_id = 'iv1' WHERE id IN ('o2', 'o3')",
+                [],
+            )
+            .unwrap();
+        for (at, domain) in [
+            (1, "mail.example.com"),
+            (2, "keep.org"),
+            (3, ""),
+            (4, "c.example.com"),
+            (5, "example.com"),
+            (6, "café.example.com"),
+        ] {
+            store.add_hint(at, "chrome", true, domain).unwrap();
+        }
+        drop(store);
+        let other = dir.join("old.db");
+        std::fs::copy(&path, &other).unwrap();
+        (
+            Store::open(path.to_str().unwrap(), false).unwrap(),
+            Store::open(other.to_str().unwrap(), false).unwrap(),
+        )
+    }
+
+    /// Rows without revs, each device's sorted revs, the spans whose rev
+    /// moved past `bumped_after`, hints and meta.
+    type Dump = (
+        Vec<String>,
+        Vec<(String, i64)>,
+        Vec<String>,
+        Vec<String>,
+        Vec<String>,
+    );
+
+    fn dump(store: &Store, bumped_after: i64) -> Dump {
+        let rows = |sql: &str| -> Vec<String> {
+            let mut stmt = store.conn.prepare(sql).unwrap();
+            let n = stmt.column_count();
+            stmt.query_map([], |r| {
+                Ok((0..n)
+                    .map(|i| format!("{:?}", r.get::<_, rusqlite::types::Value>(i).unwrap()))
+                    .collect::<Vec<_>>()
+                    .join("|"))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let mut stmt = store
+            .conn
+            .prepare("SELECT device_id, rev FROM spans ORDER BY device_id, rev")
+            .unwrap();
+        let revs = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        (
+            rows(
+                "SELECT device_id, id, start_ms, end_ms, app_id, app_name, domain, interval_id FROM spans ORDER BY device_id, id",
+            ),
+            revs,
+            rows(&format!(
+                "SELECT device_id, id FROM spans WHERE rev > {bumped_after} AND device_id != 'phone' ORDER BY id"
+            )),
+            rows("SELECT at_ms, browser, known_browser, domain FROM web_hints ORDER BY rowid"),
+            rows("SELECT key, value FROM meta ORDER BY key"),
+        )
+    }
+
+    #[test]
+    fn one_pass_scrub_matches_the_per_domain_loop_for_a_local_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut new, mut old) = scrub_fixture(dir.path());
+        let filters = Filters {
+            domains: vec!["example.com".into()],
+            set_at_ms: 10,
+            set_by: new.device_id.clone(),
+        };
+        new.put_site_filters(&filters, &filters.domains).unwrap();
+        let tx = old
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        put_meta(&tx, meta::SITE_FILTERS, Some(&filters.serialize())).unwrap();
+        scrub_per_domain(&tx, &old.device_id, &filters.domains).unwrap();
+        put_meta(&tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1")).unwrap();
+        tx.commit().unwrap();
+
+        let after = dump(&new, 8);
+        assert_eq!(after, dump(&old, 8));
+        assert_eq!(
+            after
+                .0
+                .iter()
+                .filter(|r| r.contains("example.com\""))
+                .count(),
+            1,
+            "only notexample.com keeps its name: {:#?}",
+            after.0
+        );
+        // Own spans o1-o4 and o8 get new revs 9-13; remote revs stay.
+        assert_eq!(after.2.len(), 5);
+        assert!(after.1.iter().any(|(d, r)| d == "phone" && *r == 43));
+        assert_eq!(after.1.iter().map(|(_, r)| *r).max(), Some(43));
+        assert!(
+            after
+                .0
+                .iter()
+                .any(|r| r.contains("\"o3\"") && r.ends_with("Text(\"iv1\")"))
+        );
+        assert_eq!(
+            after.3.iter().filter(|r| r.ends_with("Text(\"\")")).count(),
+            5
+        );
+    }
+
+    #[test]
+    fn one_pass_scrub_matches_the_per_domain_loop_for_an_adopted_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut new, mut old) = scrub_fixture(dir.path());
+        let filters = Filters {
+            domains: vec!["example.com".into(), "keep.org".into()],
+            set_at_ms: 10,
+            set_by: "laptop".into(),
+        };
+        let batch = crate::sync::Batch {
+            device: crate::sync::WireDevice {
+                id: "laptop".into(),
+                name: "Laptop".into(),
+                platform: Platform::Linux,
+            },
+            spans: vec![Span {
+                device_id: "laptop".into(),
+                id: "l1".into(),
+                start_ms: 0,
+                end_ms: 10,
+                app_id: "app".into(),
+                app_name: "App".into(),
+                domain: Some("x.keep.org".into()),
+                rev: 1,
+            }],
+            filters: Some(filters.clone()),
+        };
+        let generation = new.meta_i64(meta::SYNC_GENERATION).unwrap();
+        assert!(new.merge_remote(generation, &batch).unwrap().is_some());
+        let tx = old
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        put_meta(&tx, meta::SITE_FILTERS, Some(&filters.serialize())).unwrap();
+        scrub_per_domain(&tx, &old.device_id, &filters.domains).unwrap();
+        put_meta(&tx, meta::FILTERS_CHECKPOINT_PENDING, Some("1")).unwrap();
+        tx.commit().unwrap();
+        // The list is already current, so this merge only adds the span.
+        assert!(old.merge_remote(generation, &batch).unwrap().is_some());
+
+        let after = dump(&new, 8);
+        assert_eq!(after, dump(&old, 8));
+        assert!(
+            !after
+                .0
+                .iter()
+                .any(|r| r.contains("example.com\"") && !r.contains("notexample"))
+        );
+        assert!(!after.0.iter().any(|r| r.contains("keep.org")));
+        assert_eq!(after.2.len(), 6);
+    }
+
+    #[test]
+    fn a_filter_that_matches_nothing_changes_only_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut new, old) = scrub_fixture(dir.path());
+        let filters = Filters {
+            domains: vec!["nothing.test".into()],
+            set_at_ms: 10,
+            set_by: new.device_id.clone(),
+        };
+        let before = dump(&old, 8);
+        new.put_site_filters(&filters, &filters.domains).unwrap();
+        let after = dump(&new, 8);
+        assert_eq!(
+            (&after.0, &after.1, &after.2, &after.3),
+            (&before.0, &before.1, &before.2, &before.3)
+        );
+        assert!(after.2.is_empty());
     }
 }

@@ -144,21 +144,26 @@ pub fn fit(color: Lch) -> Lch {
     }
 }
 
-pub fn ok_distance(a: Lch, b: Lch) -> f64 {
-    let coordinates = |color| {
-        let color = fit(color);
-        [
-            color.l,
-            color.c * color.h.to_radians().cos(),
-            color.c * color.h.to_radians().sin(),
-        ]
-    };
-    coordinates(a)
-        .into_iter()
-        .zip(coordinates(b))
+fn coordinates(color: Lch) -> [f64; 3] {
+    let color = fit(color);
+    [
+        color.l,
+        color.c * color.h.to_radians().cos(),
+        color.c * color.h.to_radians().sin(),
+    ]
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.into_iter()
+        .zip(b)
         .map(|(x, y)| (x - y).powi(2))
         .sum::<f64>()
         .sqrt()
+}
+
+#[cfg(test)]
+pub fn ok_distance(a: Lch, b: Lch) -> f64 {
+    distance(coordinates(a), coordinates(b))
 }
 
 pub fn hashed(key: &str) -> Lch {
@@ -207,27 +212,29 @@ pub fn dominant(pixels: impl IntoIterator<Item = (Rgb, f64)>) -> Option<Lch> {
 }
 /// Input order is the day's total-time rank. Each list is ordered by preference.
 pub fn separate(candidates: impl IntoIterator<Item = (String, Vec<Lch>)>) -> HashMap<String, Lch> {
-    let mut placed: Vec<Lch> = Vec::new();
+    let mut placed: Vec<[f64; 3]> = Vec::new();
     let mut result = HashMap::new();
     for (key, candidates) in candidates {
-        let score = |candidate: &Lch| {
+        let fitted: Vec<_> = candidates.iter().map(|&c| coordinates(c)).collect();
+        let score = |i: usize| {
             placed
                 .iter()
-                .map(|p| ok_distance(*candidate, *p))
+                .map(|&p| distance(fitted[i], p))
                 .fold(9., f64::min)
         };
-        let pick = candidates
-            .iter()
-            .find(|c| score(c) >= 0.10)
-            .copied()
+        let pick = (0..candidates.len())
+            .find(|&i| score(i) >= 0.10)
             .unwrap_or_else(|| {
-                *candidates
-                    .iter()
-                    .max_by(|a, b| score(a).total_cmp(&score(b)))
+                (0..candidates.len())
+                    .max_by(|&a, &b| score(a).total_cmp(&score(b)))
                     .expect("palette candidates")
             });
-        placed.push(pick);
-        result.insert(key, pick);
+        // A repeat can't lower any minimum distance, and candidates come from a small fixed
+        // set, so this keeps the list short.
+        if !placed.contains(&fitted[pick]) {
+            placed.push(fitted[pick]);
+        }
+        result.insert(key, candidates[pick]);
     }
     result
 }

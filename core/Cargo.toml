@@ -15,7 +15,7 @@ rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 uuid = { version = "1.28.0", features = ["v4"] }
-ureq = "3.4.2"
+ureq = "3.5.1"
 chacha20poly1305 = "0.11.0"
 hkdf = "0.13.0"
 sha2 = "0.11.1"
@@ -25,6 +25,7 @@ url = "2.5.8"
 hex = "0.4.3"
 snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
 mdns-sd = "0.18"
+flume = { version = "0.11", default-features = false, features = ["select"] }
 hmac = "0.13"
 socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"

@@ -363,29 +363,32 @@ impl Dwell {
                 }
                 continue;
             }
-            for item in &page.batches {
-                let batch = if item.envelope.device_id == own_id {
-                    None
-                } else {
-                    let batch = client.keys().open(&item.envelope).ok();
-                    skipped += u64::from(batch.is_none());
-                    batch
-                };
-                let mut store = self.inner.store();
-                let adopted = match &batch {
-                    None => store
-                        .advance_sync_position(generation, store::meta::PULL_CURSOR, item.cursor)?
-                        .then_some(false),
-                    Some(batch) => store.merge_remote(
-                        generation,
-                        batch,
-                        Some((store::meta::PULL_CURSOR, item.cursor)),
-                    )?,
-                };
-                drop(store);
-                let Some(adopted) = adopted else {
+            let batches: Vec<_> = page
+                .batches
+                .iter()
+                .map(|item| {
+                    let batch = if item.envelope.device_id == own_id {
+                        None
+                    } else {
+                        client.keys().open(&item.envelope).ok()
+                    };
+                    (batch, item.cursor)
+                })
+                .collect();
+            let mut done = 0;
+            while done < batches.len() {
+                let Some((merged, adopted)) = self
+                    .inner
+                    .store()
+                    .merge_pulled(generation, &batches[done..])?
+                else {
                     return Ok((pulled, skipped));
                 };
+                let chunk = &batches[done..done + merged];
+                for ((batch, _), item) in chunk.iter().zip(&page.batches[done..]) {
+                    pulled += batch.as_ref().map_or(0, |b| b.spans.len() as u64);
+                    skipped += u64::from(batch.is_none() && item.envelope.device_id != own_id);
+                }
                 // Every batch carries the filters once any are set, so only a
                 // newer list pays for maintenance. Running it here, not at the
                 // end, keeps a long pull from leaving hidden sites in free
@@ -393,7 +396,7 @@ impl Dwell {
                 if adopted {
                     self.inner.finish_scrub();
                 }
-                pulled += batch.map_or(0, |b| b.spans.len() as u64);
+                done += merged;
             }
             if !page.more || page.batches.is_empty() {
                 return Ok((pulled, skipped));

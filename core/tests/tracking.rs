@@ -848,6 +848,28 @@ fn summary_clips_to_range_and_fills_buckets() {
 }
 
 #[test]
+fn a_heartbeat_span_still_open_after_hours_reaches_a_later_range() {
+    const H: i64 = 3_600_000;
+    let dir = tempfile::tempdir().unwrap();
+    let m = open(&dir, Platform::Macos);
+    m.heartbeat(10 * H, Some(app("mail", "Mail"))).unwrap();
+    m.heartbeat(10 * H + 10_000, Some(app("mail", "Mail")))
+        .unwrap();
+    let start = 10 * H + 20_000;
+    let mut at = start;
+    while at <= start + 3 * H {
+        m.heartbeat(at, Some(app("terminal", "Terminal"))).unwrap();
+        at += 20_000;
+    }
+    let end = start + 3 * H;
+    let total = |from: i64, to: i64| m.summary(query(from, to, H)).unwrap().total_ms;
+    assert_eq!(total(start + 2 * H, start + 4 * H), H);
+    assert_eq!(total(end - 1, end + H), 1);
+    assert_eq!(total(end, end + H), 0);
+    assert_eq!(total(10 * H, 10 * H + 20_000), 20_000);
+}
+
+#[test]
 fn summary_survives_extreme_ranges_and_caps_buckets() {
     let dir = tempfile::tempdir().unwrap();
     let m = open(&dir, Platform::Android);
