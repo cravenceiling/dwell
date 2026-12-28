@@ -611,7 +611,10 @@ impl Store {
     }
 
     pub fn vector(&self, account: &str) -> Result<Vector> {
-        let mut stmt = self.conn.prepare("SELECT s.device_id, MAX(s.rev) FROM spans s JOIN devices d ON d.id = s.device_id WHERE d.account = ?1 GROUP BY s.device_id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT d.id, (SELECT MAX(rev) FROM spans WHERE device_id = d.id) AS latest_rev
+             FROM devices d WHERE d.account = ?1 AND latest_rev IS NOT NULL",
+        )?;
         Ok(stmt
             .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
@@ -1482,6 +1485,38 @@ mod tests {
                 .is_none()
         );
         assert_eq!(store.recent_spans(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn vector_holds_only_account_origins_with_spans_and_a_device_row() {
+        let mut store = Store::open(":memory:", true).unwrap();
+        let own = store.device_id.clone();
+        store.put_device(&own, "Desktop", Platform::Linux).unwrap();
+        store
+            .set_sync_config(Some((None, &crate::sync::encode_code(&[7; 32]))))
+            .unwrap();
+        let account = "e44c35f296b205783c35f8bd45da5f74";
+        store
+            .conn
+            .execute_batch(&format!(
+                "INSERT INTO devices (id, name, platform, account) VALUES
+                    ('phone', 'Phone', 'android', '{account}'),
+                    ('tablet', 'Tablet', 'android', '{account}'),
+                    ('other', 'Other', 'linux', 'another-account'),
+                    ('legacy', 'Legacy', 'linux', NULL);
+                 INSERT INTO spans (device_id, id, start_ms, end_ms, app_id, app_name, rev) VALUES
+                    ('{own}', 'a', 0, 1, 'x', 'X', 5),
+                    ('phone', 'b', 0, 1, 'x', 'X', 3),
+                    ('phone', 'c', 0, 1, 'x', 'X', 9),
+                    ('other', 'd', 0, 1, 'x', 'X', 40),
+                    ('legacy', 'e', 0, 1, 'x', 'X', 41),
+                    ('ghost', 'f', 0, 1, 'x', 'X', 42);"
+            ))
+            .unwrap();
+        assert_eq!(
+            store.vector(account).unwrap(),
+            Vector::from([(own, 5), ("phone".into(), 9)])
+        );
     }
 
     #[test]

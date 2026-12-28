@@ -4,6 +4,7 @@ use crate::colors::{self, Lch, Rgb, cusp, lch, max_chroma};
 use crate::icons::{Icon, Seeds};
 use dwell_core::{DayDetail, ItemKind};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TileStyle {
@@ -185,20 +186,23 @@ pub fn candidates(seed: Lch) -> Vec<Lch> {
     let i = (0..ANCHORS.len())
         .min_by(|&i, &j| distance(ANCHORS[i]).total_cmp(&distance(ANCHORS[j])))
         .unwrap();
-    let toward = if ((h - ANCHORS[i] + 540.) % 360. - 180.) >= 0. {
-        1
-    } else {
-        11
-    };
-    let order = [i, (i + toward) % 12, (i + 12 - toward) % 12];
-    let primary = |k: usize| b_deep(ANCHORS[k]).unwrap_or_else(|| b_bright(ANCHORS[k]));
-    let alt = |k: usize| b_deep(ANCHORS[k]).map(|_| b_bright(ANCHORS[k]));
-    let mut out = vec![primary(order[0])];
-    out.extend(alt(order[0]));
-    out.extend([primary(order[1]), primary(order[2])]);
-    out.extend(alt(order[1]));
-    out.extend(alt(order[2]));
-    out
+    let clockwise = ((h - ANCHORS[i] + 540.) % 360. - 180.) >= 0.;
+    static CACHE: [[OnceLock<Vec<Lch>>; 2]; ANCHORS.len()] =
+        [const { [const { OnceLock::new() }; 2] }; ANCHORS.len()];
+    CACHE[i][usize::from(clockwise)]
+        .get_or_init(|| {
+            let toward = if clockwise { 1 } else { 11 };
+            let order = [i, (i + toward) % 12, (i + 12 - toward) % 12];
+            let primary = |k: usize| b_deep(ANCHORS[k]).unwrap_or_else(|| b_bright(ANCHORS[k]));
+            let alt = |k: usize| b_deep(ANCHORS[k]).map(|_| b_bright(ANCHORS[k]));
+            let mut out = vec![primary(order[0])];
+            out.extend(alt(order[0]));
+            out.extend([primary(order[1]), primary(order[2])]);
+            out.extend(alt(order[1]));
+            out.extend(alt(order[2]));
+            out
+        })
+        .clone()
 }
 
 /// Non-hovered tiles keep their hue but switch to the page's ink at a shared depth.
@@ -231,6 +235,7 @@ mod tests {
     use super::*;
     use crate::icons::Found;
     use crate::{day, demo::Demo};
+    use dwell_core::DayItem;
     use jiff::{civil::date, tz::TimeZone};
 
     fn hex(rgb: Rgb) -> u32 {
@@ -270,6 +275,113 @@ mod tests {
         let github = palette.style("site:github.com", true).base.lch();
         let terminal = palette.style("app:com.apple.Terminal", true).base.lch();
         assert!((colors::ok_distance(github, terminal) - 0.0811).abs() < 0.0001);
+    }
+
+    /// `candidates` and `separate` as they were before memoizing and pre-fitting.
+    fn original(seeds: Vec<(String, Lch)>) -> HashMap<String, Lch> {
+        let old_candidates = |seed: Lch| {
+            if seed.c < 0.03 {
+                return candidates(seed);
+            }
+            let h = seed.h.rem_euclid(360.);
+            let distance = |a: f64| ((a - h + 540.) % 360. - 180.).abs();
+            let i = (0..ANCHORS.len())
+                .min_by(|&i, &j| distance(ANCHORS[i]).total_cmp(&distance(ANCHORS[j])))
+                .unwrap();
+            let toward = if ((h - ANCHORS[i] + 540.) % 360. - 180.) >= 0. {
+                1
+            } else {
+                11
+            };
+            let order = [i, (i + toward) % 12, (i + 12 - toward) % 12];
+            let primary = |k: usize| b_deep(ANCHORS[k]).unwrap_or_else(|| b_bright(ANCHORS[k]));
+            let alt = |k: usize| b_deep(ANCHORS[k]).map(|_| b_bright(ANCHORS[k]));
+            let mut out = vec![primary(order[0])];
+            out.extend(alt(order[0]));
+            out.extend([primary(order[1]), primary(order[2])]);
+            out.extend(alt(order[1]));
+            out.extend(alt(order[2]));
+            out
+        };
+        let mut placed: Vec<Lch> = Vec::new();
+        let mut result = HashMap::new();
+        for (key, seed) in seeds {
+            let candidates = old_candidates(seed);
+            let score = |candidate: &Lch| {
+                placed
+                    .iter()
+                    .map(|p| colors::ok_distance(*candidate, *p))
+                    .fold(9., f64::min)
+            };
+            let pick = candidates
+                .iter()
+                .find(|c| score(c) >= 0.10)
+                .copied()
+                .unwrap_or_else(|| {
+                    *candidates
+                        .iter()
+                        .max_by(|a, b| score(a).total_cmp(&score(b)))
+                        .unwrap()
+                });
+            placed.push(pick);
+            result.insert(key, pick);
+        }
+        result
+    }
+
+    #[test]
+    fn large_palette_matches_original_algorithm() {
+        let tz = TimeZone::UTC;
+        let mut detail = Demo::with_timezone(tz.clone()).day(day::query(date(2026, 10, 28), &tz));
+        detail.devices.truncate(1);
+        let items = &mut detail.devices[0].items;
+        let mut browser = items.iter().find(|i| i.name == "Chrome").unwrap().clone();
+        let site = browser.children[0].clone();
+        let app = items
+            .iter()
+            .find(|i| i.children.is_empty())
+            .unwrap()
+            .clone();
+        // Every 37th item takes a grey demo seed, so the neutral candidates are exercised too.
+        let item = |template: &DayItem, kind: &str, i: i64| DayItem {
+            key: format!("{kind}:{i}.example"),
+            name: if i % 37 == 0 {
+                "Terminal".into()
+            } else {
+                format!("{i}")
+            },
+            total_ms: 10_000 - i,
+            children: Vec::new(),
+            ..template.clone()
+        };
+        browser.total_ms = 20_000;
+        browser.children = (1..100).map(|i| item(&site, "site", i)).collect();
+        *items = std::iter::once(browser)
+            .chain((100..200).map(|i| item(&app, "app", i)))
+            .collect();
+        let palette = Palette::build(&detail, &Seeds::default(), true, || {});
+
+        let ranked = detail.devices[0]
+            .items
+            .iter()
+            .flat_map(|i| std::iter::once(i).chain(&i.children))
+            .map(|i| (i.key.clone(), crate::demo::color_seed(i)))
+            .chain(std::iter::once(("other".into(), colors::hashed("other"))));
+        let expected = original(ranked.collect());
+        let distinct: std::collections::HashSet<_> =
+            expected.values().map(|c| hex(c.rgb())).collect();
+        assert!(distinct.len() > 20, "{}", distinct.len());
+        let expected: HashMap<_, _> = expected
+            .into_iter()
+            .map(|(key, base)| {
+                let styles = [
+                    TileStyle::from_base(base, true),
+                    TileStyle::from_base(base, false),
+                ];
+                (key, styles)
+            })
+            .collect();
+        assert_eq!(palette.styles, expected);
     }
 
     #[test]

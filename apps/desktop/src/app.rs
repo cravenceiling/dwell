@@ -316,6 +316,8 @@ pub fn run(opts: Opts) -> ExitCode {
             if FAILED.load(Ordering::Acquire) {
                 fatal.activate(token);
             } else {
+                // The window manager may show the window without focusing it.
+                dash.update_if(|d, tx| d.refresh(tx));
                 dash.activate(token);
             }
         })
@@ -448,7 +450,10 @@ pub fn run(opts: Opts) -> ExitCode {
                 breaking = Some(break_ticker(shared.clone()));
             }
             dash.update(move |d, tx| {
-                d.refresh(tx);
+                // A hidden dashboard loads when it is first shown or focused.
+                if show {
+                    d.refresh(tx);
+                }
                 if opts.launch == Launch::Settings {
                     settings::open(d, settings::Section::General, tx);
                 } else {
@@ -483,6 +488,7 @@ pub fn run(opts: Opts) -> ExitCode {
                         }
                         settings.update(move |d, tx| {
                             if !FAILED.load(Ordering::Acquire) {
+                                d.refresh(tx);
                                 settings::open(d, settings::Section::General, tx);
                                 d.shared.ui.get().unwrap().dash.activate(token);
                             }

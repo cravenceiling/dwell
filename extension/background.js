@@ -74,16 +74,21 @@ let generation = 0;
 // alarm, interval and event then sends `desired` while the app has not taken it, focused or
 // not, so a send that failed or whose answer was lost goes again until the app takes it. A
 // report also sets `owed`, which sends it even when the app took the same page, because the
-// core counts a page only for 60 s after its report.
+// core counts a page only for 60 s after its report. A tab's URL change that keeps the origin
+// does not: a page that rewrites its URL many times a second would otherwise send each time,
+// and the timers already resend the page well within those 60 s.
 let sending = null;
 let owed = false;
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-function want(body) {
-  sender.desired = body;
-  chrome.storage.session.set({ sender }).catch(() => {});
-  if (!same(body, sending)) owed = true;
+function want(body, resend = true) {
+  const changed = !same(body, sender.desired);
+  if (changed) {
+    sender.desired = body;
+    chrome.storage.session.set({ sender }).catch(() => {});
+  }
+  if ((changed || resend) && !same(body, sending)) owed = true;
 }
 
 async function deliver() {
@@ -115,8 +120,9 @@ function endPage() {
   if (open) want({ browser: open.browser, url: null });
 }
 
-// With no browser window focused, a page still open from an earlier report ends.
-async function report() {
+// With no browser window focused, a page still open from an earlier report ends. Listeners
+// pass their event as `resend`, which counts as true; only a tab's URL change passes false.
+async function report(resend = true) {
   const started = generation;
   await restored;
   const front = await focused().catch(() => null);
@@ -125,7 +131,7 @@ async function report() {
     endPage();
   } else if (started === generation) {
     const shown = page(front.win, front.tab);
-    want(shown ? { browser, ...shown } : { browser, url: null });
+    want(shown ? { browser, ...shown } : { browser, url: null }, resend);
   }
   deliver();
 }
@@ -139,7 +145,7 @@ async function focusLeft() {
 
 chrome.tabs.onActivated.addListener(report);
 chrome.tabs.onUpdated.addListener((_id, change, tab) => {
-  if (tab.active && change.url) report();
+  if (tab.active && change.url) report(false);
 });
 chrome.windows.onFocusChanged.addListener((windowId) => {
   generation++;

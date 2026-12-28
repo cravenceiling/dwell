@@ -62,6 +62,25 @@ pub struct Today {
     pub palette: Palette,
 }
 
+/// Icon colours can arrive after the read. As on the dashboard, arrivals while a repaint is
+/// queued share it.
+fn palette(shared: &Shared, detail: &DayDetail) -> Palette {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let panel = shared.ui.get().map(|ui| ui.panel.clone());
+    let queued = Arc::new(AtomicBool::new(false));
+    Palette::build(detail, &shared.icons, shared.demo, move || {
+        if let Some(panel) = &panel
+            && !queued.swap(true, Ordering::AcqRel)
+        {
+            let queued = queued.clone();
+            panel.update_if(move |p, _| {
+                queued.store(false, Ordering::Release);
+                p.repaint()
+            });
+        }
+    })
+}
+
 /// Today, its usual total and its colours. Blocking: callers run it off the event loop.
 pub fn read(shared: &Shared) -> Result<Today, String> {
     let tz = &shared.tz;
@@ -77,7 +96,7 @@ pub fn read(shared: &Shared) -> Result<Today, String> {
         .map(|q| shared.store.day(q))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| crate::format::error("read the usual day", &e))?;
-    let palette = Palette::build(&summary.detail, &shared.icons, shared.demo, || {});
+    let palette = palette(shared, &summary.detail);
     Ok(Today {
         date,
         usual_ms: day::usual_total(&history),
@@ -127,6 +146,19 @@ impl Panel {
             },
         );
         false
+    }
+
+    /// Rebuilds the palette once an icon's colour arrives. False when nothing changed.
+    fn repaint(&mut self) -> bool {
+        let Some(today) = &mut self.today else {
+            return false;
+        };
+        let palette = palette(&self.shared, &today.summary.detail);
+        if palette == today.palette {
+            return false;
+        }
+        today.palette = palette;
+        true
     }
 
     pub fn on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -582,8 +614,10 @@ pub fn view(s: &Panel, cx: &mut Cx<Panel>) -> El {
                     |p: &mut Panel, tx: &mut Tx| {
                         tx.close_window();
                         if let Some(ui) = p.shared.ui.get() {
-                            ui.dash
-                                .update(|d, tx| settings::open(d, settings::Section::General, tx));
+                            ui.dash.update(|d, tx| {
+                                d.refresh(tx);
+                                settings::open(d, settings::Section::General, tx);
+                            });
                             ui.dash.open();
                         }
                     },
