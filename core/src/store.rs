@@ -30,6 +30,10 @@ pub struct Hint {
 
 /// The schema stores apps, domains and times. It has no column for a URL or a
 /// title, so neither can reach the file or a sync batch.
+///
+/// `Store::open` also builds `spans_len` on `end_ms - start_ms` after these
+/// run. A migration that drops or rewrites `start_ms` or `end_ms` must drop
+/// that index first, or it fails on every file this build has opened.
 const MIGRATIONS: &[&str] = &[
     r#"
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -181,6 +185,15 @@ impl Store {
         conn.pragma_update(None, "secure_delete", "ON")?;
         conn.pragma_update(None, "journal_size_limit", 0)?;
         migrate(&mut conn, path)?;
+        // Not a migration, so the schema version stays put: an older build
+        // still opens the file, and SQLite keeps the index current on its
+        // writes too. `spans_between` is correct without it, only slower, so a
+        // handle that can't build it now still opens and retries next time.
+        if let Err(e) =
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS spans_len ON spans (end_ms - start_ms)")
+        {
+            eprintln!("Dwell: could not index span lengths, range reads stay slower: {e}");
+        }
 
         let existing: Option<String> = conn
             .query_row(
@@ -773,9 +786,19 @@ impl Store {
         end_ms: Millis,
         device_id: Option<&str>,
     ) -> Result<Vec<Span>> {
+        // `end_ms > ?1` alone gives `spans_start` no lower bound, so every older
+        // span would be read. A span ending after ?1 starts after ?1 minus its
+        // length, and no span is longer than the longest, which `spans_len`
+        // finds in one lookup. Past i64 the length or the bound turns REAL and
+        // rounds, so then, and for an empty table or only inverted spans, the
+        // bound is i64::MIN.
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {SPAN_COLUMNS} FROM spans
-             WHERE start_ms < ?2 AND end_ms > ?1 AND (?3 IS NULL OR device_id = ?3)"
+             WHERE start_ms < ?2 AND end_ms > ?1 AND (?3 IS NULL OR device_id = ?3)
+                AND start_ms >= (SELECT CASE WHEN typeof(m) = 'integer' AND m >= 0
+                                              AND ?1 > -9223372036854775807 + m
+                                         THEN ?1 - m + 1 ELSE -9223372036854775808 END
+                                 FROM (SELECT MAX(end_ms - start_ms) AS m FROM spans))"
         ))?;
         let rows = stmt.query_map(params![start_ms, end_ms, device_id], span_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1415,6 +1438,16 @@ mod tests {
                 .unwrap(),
             3
         );
+        assert!(
+            store
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'spans_len')",
+                    [],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap()
+        );
         assert_eq!(store.meta("p2p_migrate_accounts").unwrap(), None);
         assert_eq!(store.meta_i64(meta::PULL_CURSOR).unwrap(), 0);
         assert_eq!(store.recent_spans(10).unwrap().len(), 2);
@@ -1484,6 +1517,104 @@ mod tests {
             store.vector(account).unwrap(),
             Vector::from([(own, 5), ("phone".into(), 9)])
         );
+    }
+
+    #[test]
+    fn spans_between_keeps_every_overlap_under_the_length_bound() {
+        const H: Millis = 3_600_000;
+        const DAY: Millis = 24 * H;
+        let start = 100 * DAY;
+        let mut store = Store::open(":memory:", true).unwrap();
+        let own = store.device_id.clone();
+        let span = |device_id: &str, id: &str, start_ms: Millis, end_ms: Millis| Span {
+            device_id: device_id.into(),
+            id: id.into(),
+            start_ms,
+            end_ms,
+            app_id: "terminal".into(),
+            app_name: "Terminal".into(),
+            domain: None,
+            rev: 1,
+        };
+        for s in [
+            span(&own, "three-days", start - 3 * DAY, start + H),
+            span(&own, "ends-at-start", start - H, start),
+            span(&own, "starts-at-end", start + DAY, start + DAY + H),
+            span(&own, "zero-inside", start + 2 * H, start + 2 * H),
+            span(&own, "zero-at-start", start, start),
+            span(&own, "old", start - 10 * DAY, start - 10 * DAY + H),
+        ] {
+            store.put_own_span(s).unwrap();
+        }
+        let ids = |store: &Store| {
+            let mut ids: Vec<String> = store
+                .spans_between(start, start + DAY, None)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&store), ["three-days", "zero-inside"]);
+
+        // The longest span ends 1 ms into the range, so the bound has no slack.
+        store
+            .set_sync_config(Some((None, &crate::sync::encode_code(&[7; 32]))))
+            .unwrap();
+        let generation = store.meta_i64(meta::SYNC_GENERATION).unwrap();
+        let batch = crate::sync::Batch {
+            device: crate::sync::WireDevice {
+                id: "phone".into(),
+                name: "Phone".into(),
+                platform: Platform::Android,
+            },
+            spans: vec![span("phone", "five-days", start + 1 - 5 * DAY, start + 1)],
+            filters: None,
+        };
+        assert!(store.merge_remote(generation, &batch, None).unwrap());
+        assert_eq!(ids(&store), ["five-days", "three-days", "zero-inside"]);
+        // A handle that could not build the index reads the same spans.
+        store.conn.execute_batch("DROP INDEX spans_len").unwrap();
+        assert_eq!(ids(&store), ["five-days", "three-days", "zero-inside"]);
+        store
+            .conn
+            .execute_batch("CREATE INDEX spans_len ON spans (end_ms - start_ms)")
+            .unwrap();
+        assert_eq!(
+            store
+                .spans_between(start, start + DAY, Some("phone"))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn spans_between_keeps_spans_whose_length_overflows_i64() {
+        for (start_ms, end_ms, from, to) in [
+            (i64::MIN, 10, 0, 20),
+            (
+                -4611686018427389404,
+                4611686018427388504,
+                4611686018427388503,
+                4611686018427388504,
+            ),
+        ] {
+            let mut store = Store::open(":memory:", true).unwrap();
+            let span = Span {
+                device_id: store.device_id.clone(),
+                id: "long".into(),
+                start_ms,
+                end_ms,
+                app_id: "terminal".into(),
+                app_name: "Terminal".into(),
+                domain: None,
+                rev: 1,
+            };
+            store.put_own_span(span.clone()).unwrap();
+            assert_eq!(store.spans_between(from, to, None).unwrap(), [span]);
+        }
     }
 
     #[test]
