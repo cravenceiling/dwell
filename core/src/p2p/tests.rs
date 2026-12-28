@@ -176,11 +176,11 @@ fn filters_scrub_before_export_and_null_wins_equal_revision() {
         filters: None,
     };
     let mut store = c.inner.store();
-    store.merge_remote(generation(&a), &batch, None).unwrap();
+    store.merge_remote(generation(&a), &batch).unwrap();
     batch.spans[0].domain = None;
-    store.merge_remote(generation(&a), &batch, None).unwrap();
+    store.merge_remote(generation(&a), &batch).unwrap();
     batch.spans[0].domain = Some("retained.example".into());
-    store.merge_remote(generation(&a), &batch, None).unwrap();
+    store.merge_remote(generation(&a), &batch).unwrap();
     drop(store);
     assert_eq!(c.recent_spans(1).unwrap()[0].domain, None);
     assert_eq!(c.recent_spans(1).unwrap()[0].rev, 2);
@@ -217,10 +217,7 @@ fn catchup_commits_chunks_and_resumes_after_a_dropped_connection() {
     assert_eq!(batch.spans.len(), 2000);
     assert_eq!((batch.spans[0].rev, batch.spans[1999].rev), (1, 2000));
     let b_generation = generation(&b);
-    b.inner
-        .store()
-        .merge_remote(b_generation, &batch, None)
-        .unwrap();
+    b.inner.store().merge_remote(b_generation, &batch).unwrap();
     drop(wire);
     assert!(responder.join().unwrap().is_err());
     assert_eq!(
@@ -286,10 +283,7 @@ fn an_own_origin_batch_cannot_change_own_data() {
         filters: None,
     };
     let b_generation = generation(&b);
-    b.inner
-        .store()
-        .merge_remote(b_generation, &batch, None)
-        .unwrap();
+    b.inner.store().merge_remote(b_generation, &batch).unwrap();
     let spans = b.recent_spans(1).unwrap();
     assert_eq!((spans[0].end_ms, spans[0].rev), (60_000, 1));
     assert_eq!(b.device().name, "B");
