@@ -1,4 +1,5 @@
 mod discovery;
+mod ifaces;
 mod session;
 mod wire;
 
@@ -213,7 +214,7 @@ impl Peers {
                         match listener.accept() {
                             Ok((stream, addr))
                                 if stream.local_addr().is_ok_and(|local| {
-                                    if_addrs::get_if_addrs().is_ok_and(|interfaces| {
+                                    ifaces::list().is_ok_and(|interfaces| {
                                         lan_route(local.ip(), addr, &interfaces)
                                     })
                                 }) =>
@@ -368,7 +369,7 @@ impl Peers {
                 if !lan_route(
                     probe.local_addr().map_err(network)?.ip(),
                     *addr,
-                    &if_addrs::get_if_addrs().map_err(network)?,
+                    &ifaces::list().map_err(network)?,
                 ) {
                     return Err(network("peer route is not on the LAN"));
                 }
@@ -378,7 +379,7 @@ impl Peers {
                 if !lan_route(
                     stream.local_addr().map_err(network)?.ip(),
                     *addr,
-                    &if_addrs::get_if_addrs().map_err(network)?,
+                    &ifaces::list().map_err(network)?,
                 ) {
                     on_lan = false;
                     return Err(network("peer route is not on the LAN"));
@@ -592,7 +593,7 @@ fn lan_route(local: IpAddr, peer: SocketAddr, interfaces: &[if_addrs::Interface]
 
 fn is_own_ip(ip: IpAddr) -> bool {
     ip.is_loopback()
-        || if_addrs::get_if_addrs()
+        || ifaces::list()
             .is_ok_and(|interfaces| interfaces.iter().any(|interface| interface.ip() == ip))
 }
 
