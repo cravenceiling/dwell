@@ -1335,3 +1335,90 @@ fn changing_only_the_relay_keeps_the_running_lan_coordinator() {
     }
     assert_eq!(a.sync_config().unwrap().unwrap().server_url, None);
 }
+
+fn browsing(dwell: &Dwell) {
+    dwell
+        .record_interval(
+            0,
+            10_000,
+            Activity {
+                app_id: "chrome".into(),
+                app_name: "Chrome".into(),
+                web: Some(WebPage {
+                    url: "https://mail.example.com/".into(),
+                }),
+            },
+        )
+        .unwrap();
+}
+
+fn meta_of(dwell: &Dwell, key: &str) -> Option<String> {
+    dwell.inner.store().meta(key).unwrap()
+}
+
+fn shows_hidden_site(dwell: &Dwell) -> bool {
+    dwell
+        .recent_spans(10)
+        .unwrap()
+        .iter()
+        .any(|s| s.domain.is_some())
+}
+
+#[test]
+fn both_session_roles_adopt_newer_filters_and_run_maintenance() {
+    let (a, responder, initiator) = (device("A", 10), device("B", 10), device("C", 10));
+    a.add_site_filter("example.com".into()).unwrap();
+    browsing(&responder);
+    browsing(&initiator);
+    link(&a, &responder);
+    link(&initiator, &a);
+    for d in [&responder, &initiator] {
+        assert_eq!(d.site_filters().unwrap(), ["example.com"]);
+        assert!(!shows_hidden_site(d));
+        assert_eq!(meta_of(d, meta::FILTERS_VACUUMED).as_deref(), Some("1"));
+        assert_eq!(meta_of(d, meta::FILTERS_CHECKPOINT_PENDING), None);
+    }
+}
+
+#[test]
+fn a_session_cut_off_after_adopting_filters_already_ran_maintenance() {
+    let (a, b) = (device("A", 11), device("B", 11));
+    browsing(&b);
+    let (mut wire, responder) = raw_responder(&b);
+    let mut newer = hello(&a);
+    newer["Hello"]["filters"] =
+        serde_json::json!({"domains": ["example.com"], "set_at_ms": 5, "set_by": a.device().id});
+    wire.send(&newer).unwrap();
+    let _: serde_json::Value = wire.receive().unwrap();
+    drop(wire);
+    assert!(responder.join().unwrap().is_err());
+    assert_eq!(b.site_filters().unwrap(), ["example.com"]);
+    assert!(!shows_hidden_site(&b));
+    assert_eq!(meta_of(&b, meta::FILTERS_VACUUMED).as_deref(), Some("1"));
+    assert_eq!(meta_of(&b, meta::FILTERS_CHECKPOINT_PENDING), None);
+}
+
+/// Every batch carries the filters once any are set. With nothing newer, a
+/// session leaves a checkpoint marked pending by hand alone.
+#[test]
+fn a_session_with_known_filters_runs_no_maintenance() {
+    let (a, b) = (device("A", 12), device("B", 12));
+    a.add_site_filter("example.com".into()).unwrap();
+    link(&a, &b);
+    a.record_interval(20_000, 30_000, terminal()).unwrap();
+    b.record_interval(40_000, 50_000, terminal()).unwrap();
+    for d in [&a, &b] {
+        d.inner
+            .store()
+            .set_meta(meta::FILTERS_CHECKPOINT_PENDING, Some("1"))
+            .unwrap();
+    }
+    let outcome = link(&a, &b);
+    assert_eq!((outcome.pushed, outcome.pulled), (1, 1));
+    for d in [&a, &b] {
+        assert_eq!(
+            meta_of(d, meta::FILTERS_CHECKPOINT_PENDING).as_deref(),
+            Some("1")
+        );
+    }
+}
