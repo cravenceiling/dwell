@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
 use mdns_sd::{IfKind, ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -11,6 +13,8 @@ use super::{local_address, wire::network};
 use crate::{DwellError, sync::Keys};
 
 pub(super) const SERVICE: &str = "_dwell-sync._tcp.local.";
+/// Matches the daemon's own address check interval.
+const INTERFACE_REFRESH: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(super) struct Found {
@@ -21,6 +25,11 @@ pub(super) struct Found {
 pub(super) trait Discovery: Send + Sync {
     fn advertise(&self, port: u16) -> Result<(), DwellError>;
     fn browse(&self) -> Result<Vec<Found>, DwellError>;
+    /// Counts recorded discovery changes, whichever caller drained them.
+    fn changes(&self) -> u64;
+    /// Blocks until discovery has news since `seen` changes, `stop` disconnects, or `timeout`
+    /// passes.
+    fn wait(&self, stop: &flume::Receiver<()>, seen: u64, timeout: Duration);
 }
 
 pub(super) fn tag(key: &[u8; 32], nonce: &[u8; 16]) -> String {
@@ -48,6 +57,8 @@ pub(super) struct MdnsDiscovery {
     own: Mutex<Option<String>>,
     found: Mutex<BTreeMap<String, Found>>,
     interfaces: Mutex<BTreeMap<String, bool>>,
+    refreshed: Mutex<Option<Instant>>,
+    changes: AtomicU64,
 }
 
 impl MdnsDiscovery {
@@ -73,6 +84,8 @@ impl MdnsDiscovery {
                 own: Mutex::new(None),
                 found: Mutex::new(BTreeMap::new()),
                 interfaces,
+                refreshed: Mutex::new(Some(Instant::now())),
+                changes: AtomicU64::new(0),
             }),
             Err(error) => {
                 let _ = daemon.shutdown();
@@ -157,53 +170,91 @@ impl Discovery for MdnsDiscovery {
     }
 
     fn browse(&self) -> Result<Vec<Found>, DwellError> {
-        Self::refresh_interfaces(
-            &self.daemon,
-            &self.interfaces,
-            &if_addrs::get_if_addrs().map_err(network)?,
-        )?;
+        {
+            let mut refreshed = self.refreshed.lock().unwrap_or_else(|p| p.into_inner());
+            if refreshed.is_none_or(|at| at.elapsed() >= INTERFACE_REFRESH) {
+                Self::refresh_interfaces(
+                    &self.daemon,
+                    &self.interfaces,
+                    &if_addrs::get_if_addrs().map_err(network)?,
+                )?;
+                *refreshed = Some(Instant::now());
+            }
+        }
         let own = self.own.lock().unwrap_or_else(|p| p.into_inner());
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
         for event in self.events.try_iter() {
-            match event {
-                ServiceEvent::ServiceResolved(info)
-                    if own.as_deref() != Some(info.get_fullname()) =>
-                {
-                    let tag_ok = info.get_property_val_str("v") == Some("1")
-                        && verify_tag(
-                            &self.key,
-                            info.get_property_val_str("n").unwrap_or(""),
-                            info.get_property_val_str("t").unwrap_or(""),
-                        );
-                    let mut addrs: Vec<_> = info
-                        .get_addresses()
-                        .iter()
-                        .filter_map(|ip| {
-                            let address = match ip {
-                                ScopedIp::V4(v4) => {
-                                    SocketAddr::new(IpAddr::V4(*v4.addr()), info.get_port())
-                                }
-                                ScopedIp::V6(v6) => SocketAddr::V6(SocketAddrV6::new(
-                                    *v6.addr(),
-                                    info.get_port(),
-                                    0,
-                                    v6.scope_id().index,
-                                )),
-                                _ => return None,
-                            };
-                            local_address(address.ip()).then_some(address)
-                        })
-                        .collect();
-                    addrs.sort_by_key(|addr| (!addr.is_ipv4(), *addr));
-                    found.insert(info.get_fullname().to_owned(), Found { tag_ok, addrs });
-                }
-                ServiceEvent::ServiceRemoved(_, name) => {
-                    found.remove(&name);
-                }
-                _ => {}
-            }
+            self.record(own.as_deref(), &mut found, event);
         }
         Ok(found.values().cloned().collect())
+    }
+
+    fn changes(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+
+    fn wait(&self, stop: &flume::Receiver<()>, seen: u64, timeout: Duration) {
+        if self.changes() != seen {
+            return;
+        }
+        // A dead daemon's channel is always ready, so it must not be selected on.
+        if self.events.is_disconnected() {
+            let _ = stop.recv_timeout(timeout);
+            return;
+        }
+        let event = flume::Selector::new()
+            .recv(&self.events, Result::ok)
+            .recv(stop, |_| None)
+            .wait_timeout(timeout)
+            .ok()
+            .flatten();
+        if let Some(event) = event {
+            let own = self.own.lock().unwrap_or_else(|p| p.into_inner());
+            let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
+            self.record(own.as_deref(), &mut found, event);
+        }
+    }
+}
+
+impl MdnsDiscovery {
+    fn record(&self, own: Option<&str>, found: &mut BTreeMap<String, Found>, event: ServiceEvent) {
+        match event {
+            ServiceEvent::ServiceResolved(info) if own != Some(info.get_fullname()) => {
+                let tag_ok = info.get_property_val_str("v") == Some("1")
+                    && verify_tag(
+                        &self.key,
+                        info.get_property_val_str("n").unwrap_or(""),
+                        info.get_property_val_str("t").unwrap_or(""),
+                    );
+                let mut addrs: Vec<_> = info
+                    .get_addresses()
+                    .iter()
+                    .filter_map(|ip| {
+                        let address = match ip {
+                            ScopedIp::V4(v4) => {
+                                SocketAddr::new(IpAddr::V4(*v4.addr()), info.get_port())
+                            }
+                            ScopedIp::V6(v6) => SocketAddr::V6(SocketAddrV6::new(
+                                *v6.addr(),
+                                info.get_port(),
+                                0,
+                                v6.scope_id().index,
+                            )),
+                            _ => return None,
+                        };
+                        local_address(address.ip()).then_some(address)
+                    })
+                    .collect();
+                addrs.sort_by_key(|addr| (!addr.is_ipv4(), *addr));
+                found.insert(info.get_fullname().to_owned(), Found { tag_ok, addrs });
+                self.changes.fetch_add(1, Ordering::AcqRel);
+            }
+            ServiceEvent::ServiceRemoved(_, name) => {
+                found.remove(&name);
+                self.changes.fetch_add(1, Ordering::AcqRel);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -236,6 +287,9 @@ mod tests {
     fn browse_refreshes_interfaces_and_selects_new_lan_names() {
         let discovery = MdnsDiscovery::new(&crate::sync::encode_code(&[18; 32])).unwrap();
         discovery.interfaces.lock().unwrap().clear();
+        discovery.browse().unwrap();
+        assert!(discovery.interfaces.lock().unwrap().is_empty());
+        *discovery.refreshed.lock().unwrap() = None;
         discovery.browse().unwrap();
         let actual = if_addrs::get_if_addrs().unwrap();
         let selected = discovery.interfaces.lock().unwrap().clone();
