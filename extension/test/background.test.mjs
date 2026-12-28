@@ -141,7 +141,7 @@ function browser({ tab = PAGE } = {}) {
     timeouts: [],
   };
   shared.start = () => {
-    const listeners = { focus: [], activated: [], alarm: [] };
+    const listeners = { focus: [], activated: [], updated: [], alarm: [] };
     const event = () => ({ addListener() {} });
     vm.runInNewContext(source, {
       chrome: {
@@ -153,7 +153,7 @@ function browser({ tab = PAGE } = {}) {
         tabs: {
           query: () => shared.tabQuery(),
           onActivated: { addListener: (listener) => listeners.activated.push(listener) },
-          onUpdated: event(),
+          onUpdated: { addListener: (listener) => listeners.updated.push(listener) },
         },
         runtime: { onStartup: event(), onInstalled: event() },
         alarms: { create() {}, onAlarm: { addListener: (listener) => listeners.alarm.push(listener) } },
@@ -182,6 +182,11 @@ function browser({ tab = PAGE } = {}) {
     return {
       focusChanged: (windowId) => listeners.focus.forEach((listener) => listener(windowId)),
       tabActivated: () => listeners.activated.forEach((listener) => listener({})),
+      // The active tab's URL changes to `tab`'s, as with a link, pushState or a new fragment.
+      urlChanged: (tab) => {
+        shared.tabQuery = async () => [tab];
+        listeners.updated.forEach((listener) => listener(1, { url: tab.url }, { ...tab, active: true }));
+      },
       alarm: () => listeners.alarm.forEach((listener) => listener({ name: "report" })),
     };
   };
@@ -364,4 +369,54 @@ test("a clear is sent again until the app takes it, even when the page's answer 
   chrome.start();
   await settle();
   assert.deepEqual(chrome.sent, [SENT, clear, clear, clear]);
+});
+
+test("a URL change that keeps the origin sends nothing more, and a new origin goes at once", async () => {
+  const chrome = browser();
+  const worker = chrome.start();
+  await settle();
+  for (let i = 0; i < 20; i++) {
+    worker.urlChanged({ url: `https://github.com/dwell?tab=${i}#L${i}`, title: "GitHub" });
+    await settle();
+  }
+  assert.deepEqual(chrome.sent, [SENT]);
+  worker.urlChanged({ url: "https://docs.github.com/en", title: "Docs" });
+  await settle();
+  worker.urlChanged({ url: "chrome://newtab/", title: "New Tab" });
+  await settle();
+  assert.deepEqual(chrome.sent, [
+    SENT,
+    { browser: "chrome", url: "https://docs.github.com" },
+    { browser: "chrome", url: null },
+  ]);
+});
+
+test("the same page still goes again on a timer, a tab switch, a focus change and a worker start", async () => {
+  const chrome = browser();
+  const worker = chrome.start();
+  await settle();
+  worker.alarm();
+  await settle();
+  worker.tabActivated();
+  await settle();
+  worker.focusChanged(1);
+  await settle();
+  chrome.start();
+  await settle();
+  assert.deepEqual(chrome.sent, [SENT, SENT, SENT, SENT, SENT]);
+});
+
+test("a URL change that keeps the origin still resends a page the app has not taken", async () => {
+  const chrome = browser();
+  chrome.fetch = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  const worker = chrome.start();
+  await settle();
+  chrome.fetch = async () => ({ ok: true, status: 200 });
+  worker.urlChanged({ url: "https://github.com/dwell?tab=2", title: "GitHub" });
+  await settle();
+  worker.urlChanged({ url: "https://github.com/dwell?tab=3", title: "GitHub" });
+  await settle();
+  assert.deepEqual(chrome.sent, [SENT, SENT]);
 });
