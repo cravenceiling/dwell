@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Domain, Protocol, SockRef, Socket, Type};
 
 use crate::{DwellError, Inner, PeerInfo, SyncReport};
 use discovery::{Discovery, Found, MdnsDiscovery};
@@ -133,7 +133,7 @@ impl State {
 pub(crate) struct Peers {
     discovery: Arc<dyn Discovery>,
     limits: Arc<Limits>,
-    listener: Mutex<Option<JoinHandle<()>>>,
+    listener: Mutex<Option<(JoinHandle<()>, TcpListener)>>,
     coordinator: Mutex<Option<JoinHandle<()>>>,
     wake: Mutex<Option<flume::Sender<()>>>,
     failures: Mutex<HashMap<SocketAddr, Instant>>,
@@ -203,6 +203,7 @@ impl Peers {
             generation,
         });
         if let Some(listener) = listener {
+            let socket = listener.try_clone().map_err(network)?;
             let limits = peers.limits.clone();
             let inner = inner.clone();
             let generation = peers.generation;
@@ -249,14 +250,16 @@ impl Peers {
                             }
                             Ok(_) => {}
                             Err(error) => {
-                                eprintln!("Dwell: peer listener: {error}");
+                                if !limits.stopped.load(Ordering::Acquire) {
+                                    eprintln!("Dwell: peer listener: {error}");
+                                }
                                 break;
                             }
                         }
                     }
                 })
                 .map_err(network)?;
-            *peers.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+            *peers.listener.lock().unwrap_or_else(|p| p.into_inner()) = Some((handle, socket));
         }
         if !coordinate {
             return Ok(peers);
@@ -483,33 +486,42 @@ impl Peers {
     pub fn stop(&self) {
         self.limits.stop();
         self.wake.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(handle) = self
+        if let Some((handle, socket)) = self
             .listener
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
         {
-            // A blocked accept returns for a loopback connection, then sees the stop flag. On
-            // macOS another app's socket on 127.0.0.1 or ::1 with this port can take the
-            // connection instead, so only a finished thread is joined. Otherwise the thread is
-            // left to exit at its next connection.
-            for ip in [
-                IpAddr::from(Ipv6Addr::LOCALHOST),
-                Ipv4Addr::LOCALHOST.into(),
-            ] {
-                let Some(port) = self.port else { break };
-                let half = Duration::from_millis(500);
-                if TcpStream::connect_timeout(&SocketAddr::new(ip, port), half).is_err() {
-                    continue;
-                }
+            let half = Duration::from_millis(500);
+            let finished = || {
                 let deadline = Instant::now() + half;
                 while !handle.is_finished() && Instant::now() < deadline {
                     thread::sleep(Duration::from_millis(5));
                 }
-                if handle.is_finished() {
-                    let _ = handle.join();
-                    break;
-                }
+                handle.is_finished()
+            };
+            // Linux and Android end a blocked accept when its socket shuts down. Android can cut
+            // an app's network, loopback included, the moment it leaves the foreground, so a
+            // wake connection may never arrive there. macOS refuses to shut down a listener.
+            let shut = SockRef::from(&socket).shutdown(Shutdown::Both).is_ok();
+            drop(socket);
+            // A blocked accept also returns for a loopback connection, then sees the stop flag.
+            // On macOS another app's socket on 127.0.0.1 or ::1 with this port can take the
+            // connection instead, so only a finished thread is joined. Otherwise the thread is
+            // left to exit at its next connection.
+            let woken = (shut && finished())
+                || [
+                    IpAddr::from(Ipv6Addr::LOCALHOST),
+                    Ipv4Addr::LOCALHOST.into(),
+                ]
+                .into_iter()
+                .any(|ip| {
+                    self.port.is_some_and(|port| {
+                        TcpStream::connect_timeout(&SocketAddr::new(ip, port), half).is_ok()
+                    }) && finished()
+                });
+            if woken {
+                let _ = handle.join();
             }
         }
         if let Some(handle) = self
